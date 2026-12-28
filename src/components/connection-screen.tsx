@@ -255,7 +255,13 @@ export function ConnectionScreen({ onConnected }: ConnectionScreenProps) {
             <Input
               value={form.user}
               onChange={(e) => updateForm("user", e.target.value)}
-              placeholder={form.type === "sqlserver" ? "sa" : "postgres"}
+              placeholder={
+                form.type === "sqlserver"
+                  ? "sa"
+                  : form.type === "mongodb"
+                    ? "Opcional (sin autenticación)"
+                    : "postgres"
+              }
             />
           </div>
           <div className="col-span-2 space-y-2">

@@ -14,6 +14,7 @@ import {
   clearQueryHistoryLog,
   appendSqlLogLine,
 } from "./query-log";
+import { reiniciarKernelMongoShell } from "./db/mongo-shell";
 
 export interface StoredSession {
   driver: DatabaseDriver;
@@ -85,6 +86,7 @@ export function driverCacheKey(config: ConnectionProfile): string {
     user: config.user,
     password: config.password,
     database: config.database,
+    ...(config.type === "mongodb" ? { retryWrites: config.retryWrites !== false } : {}),
     // Fase 80: un perfil cifrado y otro sin cifrar (o con túnel y sin él) NO pueden compartir pool.
     red: claveDeRed(config.tls, config.ssh, config.auth),
   });
@@ -137,14 +139,17 @@ const CLEANUP_INTERVAL_MS = 60 * 1000; // 1 minuto
 const QUERY_HISTORY_LIMIT = 50; // máximo de entradas en memoria por sesión
 const SCHEMA_CACHE_TTL_MS = 60 * 1000; // 60 segundos
 
-export async function getSessionSchema(sessionId: string): Promise<SchemaNode[]> {
+export async function getSessionSchema(
+  sessionId: string,
+  options?: { force?: boolean }
+): Promise<SchemaNode[]> {
   const stored = getSession(sessionId);
   if (!stored) {
     throw new Error("Session not found");
   }
   const global = getGlobalSessions();
   const cached = global.schemaCache.get(sessionId);
-  if (cached && Date.now() - cached.fetchedAt < SCHEMA_CACHE_TTL_MS) {
+  if (!options?.force && cached && Date.now() - cached.fetchedAt < SCHEMA_CACHE_TTL_MS) {
     return cached.schema;
   }
   const schema = await stored.driver.getSchema();
@@ -257,6 +262,7 @@ export async function closeSession(sessionId: string): Promise<void> {
   if (!stored) return;
   getSessionMap().delete(sessionId);
   invalidateSessionSchema(sessionId);
+  reiniciarKernelMongoShell(sessionId);
   if (stored.activeTx) {
     await stored.driver.rollbackTransaction(stored.activeTx).catch(() => undefined);
   }

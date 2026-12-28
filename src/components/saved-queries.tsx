@@ -30,7 +30,19 @@ import {
   updateSavedQuery as apiUpdateSavedQuery,
   deleteSavedQuery as apiDeleteSavedQuery,
 } from "@/lib/api";
-import type { ConnectionProfile, ConsoleBinding, SavedQuery } from "@/lib/types";
+import type {
+  ConnectionProfile,
+  ConsoleBinding,
+  SavedMongoCell,
+  SavedQuery,
+  SavedQueryMode,
+} from "@/lib/types";
+import {
+  celdasDesdeConsultaGuardada,
+  etiquetaModoGuardado,
+  modoMongoDeConsultaGuardada,
+  serializarCeldasComoTexto,
+} from "@/lib/mongo-notebook";
 import { OwnEditor } from "@/components/own-editor/own-editor";
 import { highlightLines, type Dialecto } from "@/components/own-editor/highlight";
 import { IconoMotor } from "@/components/icono-motor";
@@ -82,6 +94,8 @@ interface SaveFormProps {
   connectionId?: string;
   profileId?: string;
   database?: string;
+  mode?: SavedQueryMode;
+  cells?: SavedMongoCell[];
   onSaved: (saved: SavedQuery) => void;
   onClose: () => void;
 }
@@ -92,6 +106,8 @@ function SaveQueryForm({
   connectionId,
   profileId,
   database,
+  mode,
+  cells,
   queryId,
   onSaved,
   onClose,
@@ -105,19 +121,37 @@ function SaveQueryForm({
     if (!name.trim() || !sql.trim()) return;
     setSaving(true);
     try {
+      const trimmedSql = sql.trim();
+      const sqlChanged = trimmedSql !== (initialSql ?? "").trim();
+      const resolvedCells: SavedMongoCell[] | undefined =
+        mode === "mongo-shell"
+          ? !sqlChanged && cells && cells.length > 0
+            ? cells.map((c) => ({ id: c.id, code: c.code }))
+            : cells && cells.length === 1
+              ? [{ id: cells[0].id, code: trimmedSql }]
+              : [{ id: "cell-1", code: trimmedSql }]
+          : undefined;
+
       let saved: SavedQuery;
       if (queryId) {
-        saved = await apiUpdateSavedQuery(queryId, { name: name.trim(), sql: sql.trim() });
+        saved = await apiUpdateSavedQuery(queryId, {
+          name: name.trim(),
+          sql: trimmedSql,
+          ...(mode !== undefined ? { mode } : {}),
+          ...(mode === "mongo-shell" ? { cells: resolvedCells } : {}),
+        });
         toast.success("Consulta actualizada");
       } else {
         // R96: además del nombre de la conexión se guarda el PERFIL (manda al filtrar: renombrar la
         // conexión ya no deja la consulta huérfana) y la base en la que estaba la consola.
         saved = await apiSaveSavedQuery({
           name: name.trim(),
-          sql: sql.trim(),
+          sql: trimmedSql,
           connectionId: connectionId ?? undefined,
           profileId: profileId ?? undefined,
           database: database ?? undefined,
+          ...(mode !== undefined ? { mode } : {}),
+          ...(resolvedCells ? { cells: resolvedCells } : {}),
         });
         toast.success("Consulta guardada");
       }
@@ -151,7 +185,13 @@ function SaveQueryForm({
           />
         </div>
         <div className="grid gap-1.5">
-          <label className="text-xs font-medium text-muted-foreground">Consulta SQL</label>
+          <label className="text-xs font-medium text-muted-foreground">
+            {mode === "mongo-shell"
+              ? "Script Mongo Shell (JS)"
+              : mode === "mongo-consulta"
+                ? "Comando MongoDB"
+                : "Consulta SQL"}
+          </label>
           <div className="overflow-hidden rounded-lg border border-border/60 bg-gdb-editor">
             {/* El editor de la consola, también en «Guardar consulta»: un solo editor en toda la app. */}
             <OwnEditor value={sql} onChange={setSql} minHeight="320px" className="h-full min-h-0 text-sm font-jetbrains" />
@@ -180,6 +220,8 @@ interface SaveDialogProps {
   /** R96: perfil y base de la consola, para ligar la consulta nueva al perfil (no solo al nombre). */
   profileId?: string;
   database?: string;
+  mode?: SavedQueryMode;
+  cells?: SavedMongoCell[];
   onSaved: (saved: SavedQuery) => void;
 }
 
@@ -192,6 +234,8 @@ export function SaveQueryDialog({
   connectionId,
   profileId,
   database,
+  mode,
+  cells,
   onSaved,
 }: SaveDialogProps) {
   return (
@@ -205,6 +249,8 @@ export function SaveQueryDialog({
           connectionId={connectionId}
           profileId={profileId}
           database={database}
+          mode={mode}
+          cells={cells}
           onSaved={onSaved}
           onClose={() => onOpenChange(false)}
         />
@@ -502,8 +548,10 @@ export function SavedQueriesPanel() {
       return;
     }
     const destino = opciones.nueva ? "nueva" : dondeAbrir(console_, q, conexion);
+    let targetConsoleId = console_.id;
     if (destino === "nueva") {
       const id = crypto.randomUUID();
+      targetConsoleId = id;
       dispatch({ type: "NEW_CONSOLE", payload: { id, name: q.name } });
       const binding = bindingPara(q);
       if (binding) dispatch({ type: "SET_BINDING", payload: { consoleId: id, binding } });
@@ -511,8 +559,28 @@ export function SavedQueriesPanel() {
     }
     // Si la consola YA es esta consulta no se recarga el SQL: pisaría lo que el usuario editó.
     if (destino === "nueva" || console_.activeSavedQueryId !== q.id) {
-      dispatch({ type: "SET_SQL", payload: q.sql });
-      dispatch({ type: "SET_ACTIVE_SAVED_QUERY", payload: { id: q.id, sql: q.sql, name: q.name } });
+      const esMongo =
+        q.mode === "mongo-shell" ||
+        q.mode === "mongo-consulta" ||
+        perfilDe(q)?.type === "mongodb";
+      if (esMongo) {
+        const mongoMode = modoMongoDeConsultaGuardada(q);
+        const mongoCells = mongoMode === "shell" ? celdasDesdeConsultaGuardada(q) : undefined;
+        const sqlText = mongoCells ? serializarCeldasComoTexto(mongoCells) : q.sql;
+        dispatch({
+          type: "SET_MONGO_CONSOLE_STATE",
+          payload: {
+            consoleId: targetConsoleId,
+            mongoMode,
+            mongoCells,
+            sql: sqlText,
+          },
+        });
+        dispatch({ type: "SET_ACTIVE_SAVED_QUERY", payload: { id: q.id, sql: sqlText, name: q.name } });
+      } else {
+        dispatch({ type: "SET_SQL", payload: q.sql });
+        dispatch({ type: "SET_ACTIVE_SAVED_QUERY", payload: { id: q.id, sql: q.sql, name: q.name } });
+      }
     }
     dispatch({ type: "SET_ACTIVE_TAB", payload: "sql" });
     setSeleccionId(q.id);
@@ -570,6 +638,8 @@ export function SavedQueriesPanel() {
               connectionId: q.connectionId,
               profileId: q.profileId,
               database: q.database,
+              ...(q.mode ? { mode: q.mode } : {}),
+              ...(q.cells ? { cells: q.cells } : {}),
             })
               .then((recuperada) => dispatch({ type: "UPSERT_SAVED_QUERY", payload: recuperada }))
               .catch((err) => {
@@ -901,10 +971,15 @@ export function SavedQueriesPanel() {
             data-testid="consulta-vista-previa"
             data-disposicion={alLado ? "lado" : "debajo"}
           >
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
               <span className="truncate text-[12.5px] font-semibold text-gdb-fgstrong" title={seleccionada.name}>
                 {seleccionada.name}
               </span>
+              {etiquetaModoGuardado(seleccionada) && (
+                <span className="inline-flex shrink-0 items-center rounded border border-gdb-sep bg-gdb-contrast px-1.5 py-0.5 font-jetbrains text-[10px] text-gdb-fgdim">
+                  {etiquetaModoGuardado(seleccionada)}
+                </span>
+              )}
               <span className="ml-auto flex shrink-0 items-center">
                 <BotonIcono icono="edit" titulo="Editar nombre y SQL" onClick={() => setDialogo({ abierto: true, editando: seleccionada })} />
                 <BotonIcono icono="delete" titulo="Eliminar" peligro onClick={() => setBorrandoId(seleccionada.id)} testid="consulta-eliminar" />
@@ -968,11 +1043,33 @@ export function SavedQueriesPanel() {
         open={dialogo.abierto}
         onOpenChange={(abierto) => setDialogo((d) => ({ ...d, abierto }))}
         initialName={dialogo.editando?.name ?? ""}
-        initialSql={dialogo.editando?.sql ?? console_.sql}
+        initialSql={
+          dialogo.editando
+            ? dialogo.editando.sql
+            : console_.mongoMode === "shell" && console_.mongoCells?.length
+              ? serializarCeldasComoTexto(console_.mongoCells)
+              : console_.sql
+        }
         queryId={dialogo.editando?.id}
         connectionId={conexionNombre}
         profileId={conexionProfileId}
         database={conexionDeLaConsola?.database}
+        mode={
+          dialogo.editando
+            ? dialogo.editando.mode
+            : conexionDeLaConsola?.type === "mongodb" || console_.mongoMode !== undefined
+              ? console_.mongoMode === "shell"
+                ? "mongo-shell"
+                : "mongo-consulta"
+              : undefined
+        }
+        cells={
+          dialogo.editando
+            ? dialogo.editando.cells
+            : console_.mongoMode === "shell"
+              ? console_.mongoCells ?? [{ id: "cell-1", code: console_.sql }]
+              : undefined
+        }
         onSaved={(guardada) => {
           dispatch({ type: "UPSERT_SAVED_QUERY", payload: guardada });
           setSeleccionId(guardada.id);
@@ -1114,6 +1211,11 @@ function FilaDeConsulta({
       <div className={cn("flex items-center gap-1.5 group-hover:hidden", linea && "mt-[5px] self-start")}>
         {sucia && (
           <span className="size-[5px] rounded-full bg-gdb-warn" title="Cambios sin guardar en la consola" data-testid="consulta-sucia" />
+        )}
+        {etiquetaModoGuardado(consulta) && (
+          <span className="shrink-0 rounded border border-gdb-sep bg-gdb-contrast px-1 py-px font-jetbrains text-[9.5px] text-gdb-fgdim">
+            {etiquetaModoGuardado(consulta)}
+          </span>
         )}
         <span className={cn("text-[10.5px] whitespace-nowrap tabular-nums", seleccionada ? "text-gdb-fg" : "text-gdb-fg/75")}>
           {fechaRelativa(consulta.updatedAt)}

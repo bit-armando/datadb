@@ -165,6 +165,24 @@ function reducer(state: AppState, action: AppAction): AppState {
       return { ...state, databases: action.payload };
     case "SET_SQL":
       return updateActiveConsole(state, (c) => ({ ...c, sql: action.payload }));
+    case "SET_MONGO_CONSOLE_STATE": {
+      const targetId = action.payload.consoleId ?? state.activeConsoleId;
+      return {
+        ...state,
+        consoles: state.consoles.map((c) =>
+          c.id === targetId
+            ? {
+                ...c,
+                mongoMode: action.payload.mongoMode,
+                ...(action.payload.mongoCells !== undefined
+                  ? { mongoCells: action.payload.mongoCells }
+                  : {}),
+                ...(action.payload.sql !== undefined ? { sql: action.payload.sql } : {}),
+              }
+            : c
+        ),
+      };
+    }
     case "ADD_RESULT_TAB": {
       const tab = action.payload;
       return {

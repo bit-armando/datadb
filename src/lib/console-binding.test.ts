@@ -156,3 +156,36 @@ test("R18: el color nuevo de un perfil llega a todas sus consolas (viva y dormid
   assert.equal(r[3], consolas[3]);
   assert.equal(r[0].session?.readOnly, SESION.readOnly, "readOnly no se toca por un repintado");
 });
+
+test("mongoMode y mongoCells se preservan en ida y vuelta y se omiten cuando son undefined", () => {
+  const [plain] = restoreConsoles([
+    { id: "c1", name: "SQL", sql: "select 1", binding: null, activeSavedQueryId: null, savedQuerySnapshot: "" },
+  ]);
+  assert.equal("mongoMode" in plain, false);
+  assert.equal("mongoCells" in plain, false);
+  const [plainPersisted] = persistConsoles([plain]);
+  assert.equal("mongoMode" in plainPersisted, false);
+  assert.equal("mongoCells" in plainPersisted, false);
+
+  const cells = [
+    { id: "cell-1", code: "use app" },
+    { id: "cell-2", code: "show collections" },
+  ];
+  const [mongo] = restoreConsoles([
+    {
+      id: "c2",
+      name: "Mongo NB",
+      sql: "use app\n\n// --- Celda 2 ---\nshow collections",
+      binding: { profileId: "pm", name: "Mongo", type: "mongodb", database: "app" },
+      activeSavedQueryId: "sq-1",
+      savedQuerySnapshot: "",
+      mongoMode: "shell",
+      mongoCells: cells,
+    },
+  ]);
+  assert.equal(mongo.mongoMode, "shell");
+  assert.deepEqual(mongo.mongoCells, cells);
+  const [mongoPersisted] = persistConsoles([mongo]);
+  assert.equal(mongoPersisted.mongoMode, "shell");
+  assert.deepEqual(mongoPersisted.mongoCells, cells);
+});

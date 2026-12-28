@@ -81,3 +81,21 @@ export async function mongoDeleteHandler(
   if (body.id === undefined || body.id === null) throw new HandlerError("Falta el _id del documento", 400);
   return driver.deleteDocument(body.coleccion, body.id);
 }
+
+export async function mongoShellHandler(
+  body: InvokeMap["mongo:shell"]["req"]
+): Promise<InvokeMap["mongo:shell"]["res"]> {
+  const driver = driverMongo(body?.sessionId);
+  if (!body?.script || typeof body.script !== "string" || !body.script.trim()) {
+    throw new HandlerError("Escribe un script de MongoDB para ejecutar.", 400);
+  }
+  return driver.runShellScript(body.script, body.kernelId || body.sessionId);
+}
+
+export async function mongoShellResetHandler(
+  body: InvokeMap["mongo:shellReset"]["req"]
+): Promise<InvokeMap["mongo:shellReset"]["res"]> {
+  const driver = driverMongo(body?.sessionId);
+  driver.resetShellKernel(body.kernelId || body.sessionId);
+  return { ok: true };
+}

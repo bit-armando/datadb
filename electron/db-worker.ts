@@ -28,6 +28,8 @@ import {
   mongoFieldsHandler,
   mongoFindHandler,
   mongoInsertHandler,
+  mongoShellHandler,
+  mongoShellResetHandler,
   mongoUpdateHandler,
 } from "@/server/handlers/mongo";
 import { listAwsProfilesHandler } from "@/server/handlers/aws";
@@ -85,6 +87,8 @@ const handlers: Handlers = {
     "mongo:find": mongoFindHandler,
     "mongo:count": mongoCountHandler,
     "mongo:fields": mongoFieldsHandler,
+    "mongo:shell": mongoShellHandler,
+    "mongo:shellReset": mongoShellResetHandler,
     "mongo:update": mongoUpdateHandler,
     "mongo:insert": mongoInsertHandler,
     "mongo:delete": mongoDeleteHandler,

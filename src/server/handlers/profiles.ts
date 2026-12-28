@@ -21,7 +21,13 @@ export async function listProfilesHandler(): Promise<ConnectionProfile[]> {
 }
 
 function requireFields(input: ConnectionProfileInput | undefined, withName: boolean): void {
-  if (!input || (withName && !input.name) || !input.type || !input.host || !input.user) {
+  if (
+    !input ||
+    (withName && !input.name?.trim()) ||
+    !input.type ||
+    !input.host?.trim() ||
+    (input.type !== "mongodb" && !input.user?.trim())
+  ) {
     throw new HandlerError("Missing required fields", 400);
   }
 }
@@ -74,8 +80,10 @@ export async function testProfileHandler(
 ): Promise<{ ok: boolean; error?: string }> {
   requireFields(input, false);
   try {
-    const password =
-      input.password || (input.id ? await getProfilePassword(input.id) : "");
+    const hasUser = Boolean(input.user?.trim());
+    const password = hasUser
+      ? input.password || (input.id ? await getProfilePassword(input.id) : "")
+      : "";
     // Fase 80: si el salto SSH tiene secretos guardados y el formulario no los trae, se descifran
     // aquí — igual que la contraseña de la base. Sin esto, «Probar conexión» de un perfil guardado
     // con túnel fallaría siempre.
@@ -86,6 +94,7 @@ export async function testProfileHandler(
     const driver = createDriver({
       ...input,
       id: "test",
+      user: input.user ?? "",
       password,
       sshPassword: secretosSsh.password,
       sshPassphrase: secretosSsh.passphrase,

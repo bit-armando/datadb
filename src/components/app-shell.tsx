@@ -25,7 +25,6 @@ import {
 import { SchemaTree } from "./schema-tree";
 import { SqlEditor } from "./sql-editor";
 import { MongoConsole } from "./mongo-console";
-import { wakeBinding } from "@/lib/console-wake";
 import { isSessionExpiredError, runWithConsoleSession } from "@/lib/session-reconnect-client";
 import { MongoDocuments } from "./mongo-documents";
 import { AppTopBar } from "./app-top-bar";
@@ -223,9 +222,9 @@ export function AppShell() {
   // sesión; el vertical se desmonta y se vuelve a montar al cambiar entre la pestaña SQL y una de tabla, así que
   // al volver recupera lo último guardado (antes volvía siempre al 45/55 de fábrica).
   const sqlTabActive = state.activeTabId === "sql";
+  const activeEngine = activeConsole.session?.type ?? activeConsole.binding?.type;
   const isMongoConsole =
-    activeConsole.session?.type === "mongodb" ||
-    (!activeConsole.session && activeConsole.binding?.type === "mongodb");
+    activeEngine === "mongodb" || (!activeEngine && activeConsole.mongoMode !== undefined);
   const mainGroupRef = useGroupRef();
   const editorGroupRef = useGroupRef();
   const mainDefaultLayout = React.useMemo(
@@ -251,11 +250,16 @@ export function AppShell() {
   const lastResultTabId = activeConsole.resultTabs[activeConsole.resultTabs.length - 1]?.id ?? null;
   const [txMode, setTxMode] = React.useState<"auto" | "manual">("auto");
   const [fkQuickTarget, setFkQuickTarget] = React.useState<FkQuickTarget | null>(null);
+  const [refreshingSchema, setRefreshingSchema] = React.useState(false);
+  const refreshingSchemaRef = React.useRef(false);
 
   // Fase 6 (R5): el menú nativo. `useMenuActions` escucha lo que elige el usuario en la barra de
   // macOS; `useMenuState` le dice a `main` qué entradas tienen sentido ahora mismo para que el
   // resto salgan en gris en vez de quedarse mudas.
   useMenuActions();
+  const hasConsoleSql =
+    activeConsole.sql.trim().length > 0 ||
+    Boolean(activeConsole.mongoCells?.some((c) => c.code.trim().length > 0));
   useMenuState(
     React.useMemo(
       () => ({
@@ -265,9 +269,9 @@ export function AppShell() {
         queryRunning: state.running,
         txManual: txMode === "manual",
         txActive: state.transactionActive,
-        hasSql: activeConsole.sql.trim().length > 0,
+        hasSql: hasConsoleSql,
       }),
-      [session, binding, state.running, txMode, state.transactionActive, activeConsole.sql]
+      [session, binding, state.running, txMode, state.transactionActive, hasConsoleSql]
     )
   );
 
@@ -314,7 +318,12 @@ export function AppShell() {
   const renderToolWindow = (id: ToolWindowId): React.ReactNode => {
     switch (id) {
       case "explorer":
-        return <SchemaTree />;
+        return (
+          <SchemaTree
+            onRefreshSchema={handleRefreshSchema}
+            refreshingSchema={refreshingSchema}
+          />
+        );
       case "saved":
         return <SavedQueriesPanel />;
       case "ai":
@@ -594,10 +603,13 @@ export function AppShell() {
   }, [session?.sessionId]);
 
   async function handleRefreshSchema() {
+    if (refreshingSchemaRef.current) return;
     const console_ = activeConsoleRef.current;
     let currentSession = console_.session;
     const currentBinding = console_.binding;
     if (!currentSession && !currentBinding) return;
+    refreshingSchemaRef.current = true;
+    setRefreshingSchema(true);
     try {
       const {
         result: [databases, schema],
@@ -612,7 +624,7 @@ export function AppShell() {
             dispatch({ type: "SET_SESSION", payload: { consoleId: console_.id, session: next } });
           },
         },
-        (s) => Promise.all([listDatabases(s.sessionId), getSchema(s.sessionId)])
+        (s) => Promise.all([listDatabases(s.sessionId), getSchema(s.sessionId, { force: true })])
       );
       dispatch({ type: "SET_DATABASES", payload: databases });
       dispatch({ type: "SET_SCHEMA", payload: schema });
@@ -620,6 +632,9 @@ export function AppShell() {
       toast.success("Schema actualizado");
     } catch (err) {
       toast.error(String(err));
+    } finally {
+      refreshingSchemaRef.current = false;
+      setRefreshingSchema(false);
     }
   }
 
@@ -843,40 +858,13 @@ export function AppShell() {
             {state.activeTabId === "sql" ? (
               isMongoConsole ? (
                 /* Fase 80: Mongo no escribe SQL ni usa el dock inferior de resultados SQL; ocupa toda el área. */
-                activeConsole.session?.type === "mongodb" ? (
-                  <MongoConsole
-                    consoleId={activeConsole.id}
-                    session={activeConsole.session}
-                    binding={activeConsole.binding}
-                  />
-                ) : (
-                  // R91: consola de Mongo DORMIDA. Su vista vive de la sesión (colecciones,
-                  // documentos), así que se ofrece abrirla en vez de montarla vacía.
-                  <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-                    <IjIcon name="database" size={32} className="opacity-40" />
-                    <p>
-                      {activeConsole.binding?.name}
-                      {activeConsole.binding?.database ? ` · ${activeConsole.binding.database}` : ""} — sin conectar
-                    </p>
-                    <button
-                      type="button"
-                      className="rounded border border-gdb-border px-2.5 py-1 text-gdb-fg hover:bg-gdb-hover"
-                      onClick={() => {
-                        const b = activeConsole.binding;
-                        const consoleId = activeConsole.id;
-                        if (!b) return;
-                        void wakeBinding(b)
-                          .then(({ session: s, databaseError }) => {
-                            if (databaseError) toast.warning(`No se pudo abrir la base ${b.database}: ${databaseError}`);
-                            dispatch({ type: "SET_SESSION", payload: { consoleId, session: s } });
-                          })
-                          .catch((err) => toast.error(String(err)));
-                      }}
-                    >
-                      Conectar
-                    </button>
-                  </div>
-                )
+                <MongoConsole
+                  key={activeConsole.id}
+                  consoleId={activeConsole.id}
+                  consoleState={activeConsole}
+                  session={activeConsole.session}
+                  binding={activeConsole.binding}
+                />
               ) : (
                 /*
                   La consola SQL se muestra SIEMPRE que haya al menos una consola

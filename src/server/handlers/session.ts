@@ -22,15 +22,15 @@ export async function connectHandler(
     const secretosSsh = profile.ssh?.enabled ? await getProfileSshSecrets(profile.id) : { password: "", passphrase: "" };
     return createSession({
       ...profile,
-      password: await getProfilePassword(profile.id),
+      password: profile.user?.trim() ? await getProfilePassword(profile.id) : "",
       sshPassword: secretosSsh.password,
       sshPassphrase: secretosSsh.passphrase,
     });
   }
-  if (!body.type || !body.host || !body.user) {
+  if (!body.type || !body.host?.trim() || (body.type !== "mongodb" && !body.user?.trim())) {
     throw new HandlerError("Missing required fields", 400);
   }
-  return createSession(body);
+  return createSession({ ...body, user: body.user ?? "" });
 }
 
 /** Antes: src/app/api/session/route.ts. OJO: aqui "no existe" es 404, no 401 como en el resto. */
@@ -60,11 +60,13 @@ export async function listDatabasesHandler({
 /** Antes: src/app/api/schema/route.ts */
 export async function getSchemaHandler({
   sessionId,
+  force,
 }: {
   sessionId: string;
+  force?: boolean;
 }): Promise<SchemaNode[]> {
   if (!sessionId) throw new HandlerError("Missing sessionId", 400);
-  return getSessionSchema(sessionId);
+  return getSessionSchema(sessionId, { force });
 }
 
 /**

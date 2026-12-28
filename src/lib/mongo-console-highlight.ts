@@ -9,6 +9,32 @@ const MQL_KEYWORDS = new Set([
   "null",
   "undefined",
   "new",
+  "const",
+  "let",
+  "var",
+  "function",
+  "return",
+  "async",
+  "await",
+  "if",
+  "else",
+  "for",
+  "of",
+  "in",
+  "while",
+  "do",
+  "switch",
+  "case",
+  "break",
+  "continue",
+  "try",
+  "catch",
+  "finally",
+  "throw",
+  "use",
+  "dbs",
+  "databases",
+  "tables",
 ]);
 
 const isDigit = (c: string) => c >= "0" && c <= "9";
@@ -59,6 +85,7 @@ function readNumber(text: string, start: number): number {
 export function highlightMongoLines(lines: readonly string[]): Token[][] {
   const result: Token[][] = lines.map(() => []);
   let inBlockComment = false;
+  let inTemplateLiteral = false;
 
   for (let ln = 0; ln < lines.length; ln++) {
     const text = lines[ln];
@@ -76,6 +103,27 @@ export function highlightMongoLines(lines: readonly string[]): Token[][] {
           i = end + 2;
           inBlockComment = false;
         }
+        continue;
+      }
+
+      if (inTemplateLiteral) {
+        let end = i;
+        let closed = false;
+        while (end < text.length) {
+          if (text[end] === "\\" && end + 1 < text.length) {
+            end += 2;
+            continue;
+          }
+          if (text[end] === "`") {
+            end++;
+            closed = true;
+            break;
+          }
+          end++;
+        }
+        tokens.push({ from: i, to: end, cls: "ld-str" });
+        i = end;
+        if (closed) inTemplateLiteral = false;
         continue;
       }
 
@@ -102,6 +150,27 @@ export function highlightMongoLines(lines: readonly string[]): Token[][] {
           tokens.push({ from: i, to: end + 2, cls: "ld-com" });
           i = end + 2;
         }
+        continue;
+      }
+
+      if (c === "`") {
+        let end = i + 1;
+        let closed = false;
+        while (end < text.length) {
+          if (text[end] === "\\" && end + 1 < text.length) {
+            end += 2;
+            continue;
+          }
+          if (text[end] === "`") {
+            end++;
+            closed = true;
+            break;
+          }
+          end++;
+        }
+        tokens.push({ from: i, to: end, cls: "ld-str" });
+        i = end;
+        if (!closed) inTemplateLiteral = true;
         continue;
       }
 

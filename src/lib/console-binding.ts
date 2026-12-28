@@ -18,7 +18,7 @@
  *
  * Todo lo de este archivo es puro (o recibe sus dependencias) para probarlo sin worker ni React.
  */
-import type { ConnectionProfile, ConsoleBinding, Session, SqlConsole } from "@/lib/types";
+import type { ConnectionProfile, ConsoleBinding, SavedMongoCell, Session, SqlConsole } from "@/lib/types";
 
 /** La conexión dormida que corresponde a una sesión viva. Sin perfil guardado no hay cómo reabrirla. */
 export function bindingFromSession(session: Session): ConsoleBinding | null {
@@ -132,6 +132,8 @@ export interface PersistedConsoleSnapshot {
   binding?: ConsoleBinding | null;
   activeSavedQueryId: string | null;
   savedQuerySnapshot: string;
+  mongoMode?: "consulta" | "shell";
+  mongoCells?: SavedMongoCell[];
 }
 
 /**
@@ -149,6 +151,8 @@ export function restoreConsoles(snapshots: PersistedConsoleSnapshot[]): SqlConso
     activeResultTabId: null,
     activeSavedQueryId: c.activeSavedQueryId,
     savedQuerySnapshot: c.savedQuerySnapshot,
+    ...(c.mongoMode ? { mongoMode: c.mongoMode } : {}),
+    ...(c.mongoCells ? { mongoCells: c.mongoCells.map((cell) => ({ id: cell.id, code: cell.code })) } : {}),
   }));
 }
 
@@ -161,6 +165,8 @@ export function persistConsoles(consoles: SqlConsole[]): PersistedConsoleSnapsho
     binding: c.binding ?? (c.session ? bindingFromSession(c.session) : null),
     activeSavedQueryId: c.activeSavedQueryId,
     savedQuerySnapshot: c.savedQuerySnapshot,
+    ...(c.mongoMode ? { mongoMode: c.mongoMode } : {}),
+    ...(c.mongoCells ? { mongoCells: c.mongoCells.map((cell) => ({ id: cell.id, code: cell.code })) } : {}),
   }));
 }
 

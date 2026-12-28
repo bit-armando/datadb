@@ -11,7 +11,7 @@
  * Fase 2: 9 canales (8 planeados + session:get, descubierto en la verificacion e2e). La fase 3 migra las 18 rutas
  * restantes y, por la decision D1 de su PLAN, borra la via HTTP: este contrato pasa a ser la UNICA via del renderer.
  */
-import type { MongoFindResult } from "./mongo-view";
+import type { MongoFindResult, MongoShellResult } from "./mongo-view";
 import type {
   AiModelsResult,
   AiRequest,
@@ -60,7 +60,7 @@ export interface InvokeMap {
   "databases:list": { req: { sessionId: string }; res: string[] };
   "savedQueries:list": { req: { connectionId?: string }; res: SavedQuery[] };
   "history:list": { req: { sessionId: string }; res: QueryHistoryEntry[] };
-  "schema:get": { req: { sessionId: string }; res: SchemaNode[] };
+  "schema:get": { req: { sessionId: string; force?: boolean }; res: SchemaNode[] };
   "query:execute": {
     req: { sessionId: string; sql: string; limit?: number; offset?: number; opId: string };
     // Mismo cuerpo que devuelve POST /api/query: el resultado + metadatos de paginacion.
@@ -201,6 +201,10 @@ export interface InvokeMap {
   };
   /** Fase 83: rutas de campo muestreadas, para el autocompletado de la barra de consulta. */
   "mongo:fields": { req: { sessionId: string; coleccion: string }; res: { campos: string[] } };
+  /** Ejecución de scripts en modo Mongo Shell (JS). */
+  "mongo:shell": { req: { sessionId: string; script: string; kernelId?: string }; res: MongoShellResult };
+  /** Reinicia el estado persistente del kernel de Mongo Shell para una consola/sesión. */
+  "mongo:shellReset": { req: { sessionId: string; kernelId?: string }; res: { ok: true } };
 
   /**
    * Fase 84 — favoritos del explorador, POR PERFIL y en disco (`data/favorites.json`). Antes vivían
@@ -288,6 +292,8 @@ export const INVOKE_CHANNELS = [
   "mongo:find",
   "mongo:count",
   "mongo:fields",
+  "mongo:shell",
+  "mongo:shellReset",
   "mongo:update",
   "mongo:insert",
   "mongo:delete",

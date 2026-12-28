@@ -78,8 +78,11 @@ export async function switchDatabase(sessionId: string, database: string): Promi
 
 // --- esquema e inspeccion ------------------------------------------------------------------------------------
 
-export async function getSchema(sessionId: string): Promise<SchemaNode[]> {
-  return invoke("schema:get", { sessionId });
+export async function getSchema(
+  sessionId: string,
+  options?: { force?: boolean }
+): Promise<SchemaNode[]> {
+  return invoke("schema:get", options?.force ? { sessionId, force: true } : { sessionId });
 }
 
 export async function getTableDdl(sessionId: string, schema: string, table: string): Promise<string> {
@@ -231,6 +234,23 @@ export async function mongoFields(input: {
   coleccion: string;
 }): Promise<{ campos: string[] }> {
   return invoke("mongo:fields", input);
+}
+
+/** Ejecuta un script JavaScript en el Mongo Shell del worker. */
+export async function mongoShell(input: {
+  sessionId: string;
+  script: string;
+  kernelId?: string;
+}): Promise<import("@/shared/mongo-view").MongoShellResult> {
+  return invoke("mongo:shell", input);
+}
+
+/** Reinicia el kernel persistente de Mongo Shell (variables y `use <db>`). */
+export async function mongoShellReset(input: {
+  sessionId: string;
+  kernelId?: string;
+}): Promise<{ ok: true }> {
+  return invoke("mongo:shellReset", input);
 }
 
 // --- favoritos (fase 84) --------------------------------------------------------------------------------------

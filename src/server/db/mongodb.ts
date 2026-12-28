@@ -24,7 +24,8 @@ import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { checkServerIdentity } from "node:tls";
 import type { ConnectionProfile, ExplainNode, QueryResult, SchemaNode } from "@/lib/types";
-import type { MongoFindResult } from "@/shared/mongo-view";
+import type { MongoFindResult, MongoShellResult } from "@/shared/mongo-view";
+import { ejecutarMongoShell, reiniciarKernelMongoShell } from "./mongo-shell";
 import type { DatabaseDriver } from "./types";
 import { abrirTunelSsh, type TunelSsh } from "@/server/net/ssh-tunnel";
 import { normalizarSsh, normalizarTls, problemasDeRed, type SshConfig, type TlsConfig } from "@/shared/connection-net";
@@ -63,13 +64,14 @@ export class MongodbDriver implements DatabaseDriver {
       const problemas = problemasDeRed(this.tls, this.ssh);
       if (problemas.length) throw new Error(problemas.join(" · "));
 
-      let host = this.config.host;
-      let port = this.config.port;
+      let host = this.config.host.trim();
+      let port =
+        Number.isFinite(this.config.port) && this.config.port > 0 ? this.config.port : 27017;
 
       if (this.ssh.enabled) {
         this.tunel = await abrirTunelSsh(
           this.ssh,
-          { host: this.config.host, port: this.config.port },
+          { host, port },
           {
             password: this.config.sshPassword,
             passphrase: this.config.sshPassphrase,
@@ -79,16 +81,7 @@ export class MongodbDriver implements DatabaseDriver {
         port = this.tunel.port;
       }
 
-      const opciones: MongoClientOptions = {
-        authSource: this.config.database && this.config.database !== "admin" ? "admin" : "admin",
-        serverSelectionTimeoutMS: 15_000,
-        connectTimeoutMS: 15_000,
-        // Un pool chico: la app es de escritorio y cada operación es del usuario, no de una cola.
-        maxPoolSize: 4,
-      };
-      if (this.config.user) {
-        opciones.auth = { username: this.config.user, password: this.config.password };
-      }
+      const opciones = construirOpcionesBase(this.config);
 
       const tls = this.tls;
       const uri = construirUri({ host, port, database: this.config.database });
@@ -109,7 +102,7 @@ export class MongodbDriver implements DatabaseDriver {
          * identidad del certificado, así que se fija al host real. Sin esto, todo MongoDB detrás de
          * un salto fallaría con «Hostname/IP does not match certificate's altnames».
          */
-        const nombre = tls.serverName || (this.tunel ? this.tunel.hostDestino : this.config.host);
+        const nombre = tls.serverName || (this.tunel ? this.tunel.hostDestino : this.config.host.trim());
         if (nombre && !isIP(nombre)) {
           // Node prohíbe un `servername` que sea una IP. Para IPs se valida con
           // `checkServerIdentity` (abajo), que sí soporta las IP del SAN.
@@ -337,6 +330,24 @@ export class MongodbDriver implements DatabaseDriver {
     return { total };
   }
 
+  /** Ejecuta un script JavaScript en el Mongo Shell del servidor. */
+  async runShellScript(script: string, kernelId?: string): Promise<MongoShellResult> {
+    const cliente = await this.obtenerCliente();
+    const base = this.config.database || "admin";
+    return ejecutarMongoShell({
+      cliente,
+      database: base,
+      readOnly: Boolean(this.config.readOnly),
+      script,
+      kernelId,
+    });
+  }
+
+  /** Reinicia el estado persistente del kernel de Mongo Shell. */
+  resetShellKernel(kernelId: string): void {
+    reiniciarKernelMongoShell(kernelId);
+  }
+
   async executeQuery(): Promise<QueryResult> {
     throw new Error(SIN_VISTA);
   }
@@ -384,6 +395,31 @@ export class MongodbDriver implements DatabaseDriver {
 }
 
 /**
+ * Opciones base de `MongoClient`. Solo incluye `auth` y `authSource` cuando el perfil especifica
+ * un usuario: los servidores Mongo sin autenticación rechazan o fallan si se envía `authSource`
+ * o credenciales vacías.
+ */
+export function construirOpcionesBase(
+  config: Pick<ConnectionProfile, "user" | "password" | "retryWrites">
+): MongoClientOptions {
+  const opciones: MongoClientOptions = {
+    serverSelectionTimeoutMS: 15_000,
+    connectTimeoutMS: 15_000,
+    // Un pool chico: la app es de escritorio y cada operación es del usuario, no de una cola.
+    maxPoolSize: 4,
+  };
+  if (config.retryWrites === false) {
+    opciones.retryWrites = false;
+  }
+  const usuario = config.user?.trim();
+  if (usuario) {
+    opciones.authSource = "admin";
+    opciones.auth = { username: usuario, password: config.password };
+  }
+  return opciones;
+}
+
+/**
  * URI de conexión SIN credenciales: el usuario y la contraseña van en `MongoClientOptions.auth`,
  * que el driver escapa solo. Ponerlos en la cadena obligaba a `encodeURIComponent` a mano y una
  * contraseña con `@` o `/` rompía la URI con un error («invalid scheme») que no decía nada.
@@ -397,8 +433,10 @@ export function construirUri({
   port: number;
   database?: string;
 }): string {
+  const limpio = host.trim();
+  const hostUri = limpio.includes(":") && !limpio.startsWith("[") ? `[${limpio}]` : limpio;
   const base = database && database.trim() ? `/${encodeURIComponent(database.trim())}` : "";
-  return `mongodb://${host}:${port}${base}`;
+  return `mongodb://${hostUri}:${port}${base}`;
 }
 
 /** Entero acotado, con respaldo: un `limit` basura no debe reventar la consulta. */

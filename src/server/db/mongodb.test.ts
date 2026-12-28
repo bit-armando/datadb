@@ -8,7 +8,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { construirUri, MongodbDriver } from "./mongodb";
+import { construirOpcionesBase, construirUri, MongodbDriver } from "./mongodb";
 import type { ConnectionProfile } from "@/lib/types";
 
 const SIN_VISTA = /la vista de consultas todavía no está/;
@@ -35,6 +35,42 @@ test("sin base la URI no acaba en barra; con espacios se codifica", () => {
   assert.equal(construirUri({ host: "h", port: 1 }), "mongodb://h:1");
   assert.equal(construirUri({ host: "h", port: 1, database: "  " }), "mongodb://h:1");
   assert.equal(construirUri({ host: "h", port: 1, database: "mi base" }), "mongodb://h:1/mi%20base");
+});
+
+test("la URI recorta espacios del host y envuelve IPv6 sin corchetes", () => {
+  assert.equal(construirUri({ host: "  10.0.0.5  ", port: 27017 }), "mongodb://10.0.0.5:27017");
+  assert.equal(construirUri({ host: "::1", port: 27017 }), "mongodb://[::1]:27017");
+  assert.equal(construirUri({ host: " [::1] ", port: 27017 }), "mongodb://[::1]:27017");
+});
+
+test("construirOpcionesBase omite auth y authSource cuando no hay usuario", () => {
+  for (const user of ["", "   "]) {
+    const opciones = construirOpcionesBase({ user, password: "ignorable" });
+    assert.equal(opciones.auth, undefined);
+    assert.equal(opciones.authSource, undefined);
+    assert.equal(opciones.serverSelectionTimeoutMS, 15_000);
+    assert.equal(opciones.connectTimeoutMS, 15_000);
+    assert.equal(opciones.maxPoolSize, 4);
+  }
+});
+
+test("construirOpcionesBase incluye auth y authSource='admin' cuando hay usuario", () => {
+  const opciones = construirOpcionesBase({ user: "datadb", password: "secreta" });
+  assert.deepEqual(opciones.auth, { username: "datadb", password: "secreta" });
+  assert.equal(opciones.authSource, "admin");
+});
+
+test("construirOpcionesBase omite retryWrites cuando es undefined o true, y lo fija en false al desactivarlo", () => {
+  const omitido = construirOpcionesBase({ user: "", password: "" });
+  assert.equal("retryWrites" in omitido, false);
+  assert.equal(omitido.retryWrites, undefined);
+
+  const habilitado = construirOpcionesBase({ user: "", password: "", retryWrites: true });
+  assert.equal("retryWrites" in habilitado, false);
+  assert.equal(habilitado.retryWrites, undefined);
+
+  const deshabilitado = construirOpcionesBase({ user: "", password: "", retryWrites: false });
+  assert.equal(deshabilitado.retryWrites, false);
 });
 
 test("las operaciones SQL fallan con el mensaje de la vista pendiente, sin intentar conectar", async () => {

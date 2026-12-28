@@ -25,6 +25,8 @@ export interface ConnectionProfile {
   color?: string;
   /** Si es true, el servidor rechaza cualquier sentencia que no sea de solo lectura. */
   readOnly?: boolean;
+  /** Solo MongoDB: `undefined`/`true` mantiene el valor por defecto del driver; `false` desactiva retryable writes (DocumentDB / standalone). */
+  retryWrites?: boolean;
   /**
    * TLS de la conexión (fase 80). Opcional: un perfil viejo no lo tiene y se trata como
    * «deshabilitado». Solo rutas a los PEM; el contenido se lee en el worker al conectar.
@@ -162,6 +164,13 @@ export interface QueryResult {
   effectiveOffset?: number;
 }
 
+export type SavedQueryMode = "sql" | "mongo-consulta" | "mongo-shell";
+
+export interface SavedMongoCell {
+  id: string;
+  code: string;
+}
+
 export interface SavedQuery {
   id: string;
   name: string;
@@ -175,6 +184,8 @@ export interface SavedQuery {
   profileId?: string;
   /** R96: base en la que estaba la consola al guardar; al abrirla en consola nueva se vuelve a ella. */
   database?: string;
+  mode?: SavedQueryMode;
+  cells?: SavedMongoCell[];
   createdAt: string;
   updatedAt: string;
 }
@@ -309,6 +320,8 @@ export interface SqlConsole {
   activeSavedQueryId: string | null;
   /** SQL tal como estaba al cargar/guardar la consulta activa, para detectar cambios sin guardar. */
   savedQuerySnapshot: string;
+  mongoMode?: "consulta" | "shell";
+  mongoCells?: SavedMongoCell[];
 }
 
 export interface AppState {
@@ -383,28 +396,19 @@ export type AppAction =
           binding?: ConsoleBinding | null;
           activeSavedQueryId: string | null;
           savedQuerySnapshot: string;
+          mongoMode?: "consulta" | "shell";
+          mongoCells?: SavedMongoCell[];
         }[];
         activeConsoleId: string;
       };
     }
-  // Restaura el snapshot completo de consolas (con sus sesiones) tras hidratar
-  // desde localStorage. Reemplaza la lista de consolas y el foco de una sola vez.
-  // El payload trae solo lo persistido por consola; los result tabs se re-crean
-  // vacíos en el reducer.
   | {
-      type: "RESTORE_WORKSPACE";
+      type: "SET_MONGO_CONSOLE_STATE";
       payload: {
-        consoles: {
-          id: string;
-          name: string;
-          sql: string;
-          /** Formato anterior a R91: la sesión entera (su id ya no vale tras reiniciar). */
-          session?: Session | null;
-          binding?: ConsoleBinding | null;
-          activeSavedQueryId: string | null;
-          savedQuerySnapshot: string;
-        }[];
-        activeConsoleId: string;
+        consoleId?: string;
+        mongoMode: "consulta" | "shell";
+        mongoCells?: SavedMongoCell[];
+        sql?: string;
       };
     }
   // Desconecta SOLO una consola (o la activa si se omite `consoleId`): limpia su

@@ -54,6 +54,7 @@ function toStored(profile: ConnectionProfile): StoredProfile {
     database: profile.database,
     color: profile.color,
     readOnly: profile.readOnly,
+    ...(profile.type === "mongodb" && profile.retryWrites === false ? { retryWrites: false } : {}),
     // Fase 80: TLS y túnel. Solo rutas y banderas; las contraseñas viven en el almacén.
     ...(profile.tls ? { tls: profile.tls } : {}),
     ...(auth ? { auth } : {}),
@@ -87,7 +88,7 @@ export async function loadProfiles(): Promise<ConnectionProfile[]> {
         )
         // Un `password` que se colara (JSON viejo, edición a mano) NO se propaga al resto del
         // servidor: se ignora aquí y lo cifra la migración del arranque.
-        .map((p) => ({ ...p, password: "" }));
+        .map((p) => ({ ...p, user: p.user ?? "", password: "" }));
     }
     return [];
   } catch (err) {
@@ -116,6 +117,11 @@ export async function createProfile(
     password: "",
     hasPassword: Boolean(input.password),
   };
+  if (input.type === "mongodb" && input.retryWrites === false) {
+    profile.retryWrites = false;
+  } else {
+    delete profile.retryWrites;
+  }
   if (input.password) await setSecret(dbSecretName(id), input.password);
   /*
    * Fase 80: `...input` traería las contraseñas del salto al objeto que se devuelve al renderer.
@@ -163,15 +169,22 @@ export async function updateProfile(
     throw new Error("Profile not found");
   }
   const existing = profiles[index];
+  const limpiarSecretoMongo = input.type === "mongodb" && !input.user?.trim() && !input.password;
   const profile: ConnectionProfile = {
     ...existing,
     ...input,
     id,
     password: "",
     // El formulario de edición llega con la contraseña vacía cuando el usuario no escribió una
-    // nueva: se conserva la guardada en el almacén (y su `hasPassword`).
-    hasPassword: input.password ? true : existing.hasPassword,
+    // nueva: se conserva la guardada en el almacén (y su `hasPassword`), salvo en Mongo sin
+    // usuario ni contraseña, donde se limpia el secreto.
+    hasPassword: limpiarSecretoMongo ? false : input.password ? true : existing.hasPassword,
   };
+  if (input.type === "mongodb" && input.retryWrites === false) {
+    profile.retryWrites = false;
+  } else {
+    delete profile.retryWrites;
+  }
   if (input.password) await setSecret(dbSecretName(id), input.password);
   if (input.sshPassword) await setSecret(sshPasswordSecretName(id), input.sshPassword);
   if (input.sshPassphrase) await setSecret(sshPassphraseSecretName(id), input.sshPassphrase);
@@ -186,6 +199,9 @@ export async function updateProfile(
   }
   profiles[index] = profile;
   await saveProfiles(profiles);
+  if (limpiarSecretoMongo && existing.hasPassword) {
+    await deleteSecret(dbSecretName(id));
+  }
   return profile;
 }
 

@@ -37,7 +37,12 @@ import { IjIcon, type IjIconName } from "@/components/ij-icon";
 import { TESTID_ARBOL } from "@/shell/keyboard-router";
 import { PESO_DE_TINTE, colorDeTinte, fondoTenido } from "@/lib/profile-colors";
 
-export function SchemaTree() {
+interface SchemaTreeProps {
+  onRefreshSchema?: () => Promise<void> | void;
+  refreshingSchema?: boolean;
+}
+
+export function SchemaTree({ onRefreshSchema, refreshingSchema = false }: SchemaTreeProps = {}) {
   // El árbol de esquema sigue SIEMPRE a la conexión de la consola con foco:
   // al cambiar de consola, cambia el schema y la sesión que se muestran aquí.
   const { schema, favoriteTables } = useAppState();
@@ -210,7 +215,22 @@ export function SchemaTree() {
               </Button>
             </div>
           ) : (
-            "No hay schema cargado."
+            <div className="flex flex-col items-start gap-2">
+              <span>No hay schema cargado.</span>
+              {onRefreshSchema && (session || consolaActiva.binding) && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="refresh-schema-btn"
+                  className="h-6 gap-1.5 px-2 text-xs"
+                  disabled={refreshingSchema}
+                  onClick={() => void onRefreshSchema()}
+                >
+                  <IjIcon name="refresh" className={cn(refreshingSchema && "animate-spin")} />
+                  {refreshingSchema ? "Actualizando…" : "Refrescar esquema"}
+                </Button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -279,6 +299,20 @@ export function SchemaTree() {
           >
             <IjIcon name={favoritesOnly ? "star" : "starEmpty"} />
           </Button>
+          {onRefreshSchema && (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              data-testid="refresh-schema-btn"
+              className="shrink-0 text-muted-foreground hover:bg-gdb-rowhover hover:text-foreground"
+              title={refreshingSchema ? "Actualizando esquema…" : "Refrescar esquema (⌘R)"}
+              aria-label="Refrescar esquema"
+              disabled={refreshingSchema || (!session && !consolaActiva.binding)}
+              onClick={() => void onRefreshSchema()}
+            >
+              <IjIcon name="refresh" className={cn(refreshingSchema && "animate-spin")} />
+            </Button>
+          )}
         </div>
       </div>
 

@@ -18,6 +18,19 @@ export interface MongoFindResult {
   ms: number;
 }
 
+export interface MongoShellResult {
+  valor: unknown;
+  tipo: "documentos" | "valor" | "vacio";
+  coleccion?: string;
+  truncado?: boolean;
+  limiteAplicado?: number;
+  baseActiva?: string;
+  logs: string[];
+  ms: number;
+  executionCount?: number;
+  variables?: string[];
+}
+
 /** Tipos que la vista distingue con color, igual que Compass. */
 export type TipoDeValor =
   | "string"

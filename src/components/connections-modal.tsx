@@ -260,6 +260,7 @@ export function ConnectionsModal({
       name: perfil.name,
       color: perfil.color || DEFAULT_PROFILE_COLOR,
       readOnly: perfil.readOnly,
+      ...(perfil.type === "mongodb" && perfil.retryWrites === false ? { retryWrites: false } : {}),
       tls: perfil.tls ? { ...perfil.tls } : { ...TLS_POR_DEFECTO },
       ssh: perfil.ssh ? { ...perfil.ssh } : { ...SSH_POR_DEFECTO },
       ...(perfil.auth ? { auth: { ...perfil.auth } } : {}),
@@ -451,6 +452,7 @@ export function ConnectionsModal({
       name: `${actual.name} (copia)`,
       color: actual.color || DEFAULT_PROFILE_COLOR,
       readOnly: actual.readOnly,
+      ...(actual.type === "mongodb" && actual.retryWrites === false ? { retryWrites: false } : {}),
     });
   }
 
@@ -654,7 +656,12 @@ export function ConnectionsModal({
                     const puertoViejo = PUERTO_POR_MOTOR[form.type];
                     const puerto = form.port === puertoViejo ? PUERTO_POR_MOTOR[motor] : form.port;
                     setPrueba(null);
-                    setForm((prev) => ({ ...prev, type: motor, port: puerto }));
+                    setForm((prev) => ({
+                      ...prev,
+                      type: motor,
+                      port: puerto,
+                      ...(motor !== "mongodb" ? { retryWrites: undefined } : {}),
+                    }));
                   }}
                 >
                   <SelectTrigger
@@ -704,7 +711,13 @@ export function ConnectionsModal({
                 <Input
                   value={form.user}
                   onChange={(e) => cambiar("user", e.target.value)}
-                  placeholder={form.type === "sqlserver" ? "sa" : "postgres"}
+                  placeholder={
+                    form.type === "sqlserver"
+                      ? "sa"
+                      : form.type === "mongodb"
+                        ? "Opcional (sin autenticación)"
+                        : "postgres"
+                  }
                   className="h-7 min-w-0 text-xs"
                 />
               </Fila>
@@ -719,7 +732,9 @@ export function ConnectionsModal({
                     placeholder={
                       editingId && profiles.find((p) => p.id === editingId)?.hasPassword !== false
                         ? "Dejar en blanco para mantener la actual"
-                        : "••••••••"
+                        : form.type === "mongodb"
+                          ? "Opcional"
+                          : "••••••••"
                     }
                     className="h-7 min-w-0 text-xs"
                   />
@@ -841,6 +856,21 @@ export function ConnectionsModal({
                   Bloquea INSERT/UPDATE/DELETE/DDL
                 </label>
               </Fila>
+
+              {form.type === "mongodb" && (
+                <Fila etiqueta="Retry writes">
+                  <label className="flex items-center gap-2 pt-1 text-xs text-gdb-fg">
+                    <input
+                      type="checkbox"
+                      checked={form.retryWrites !== false}
+                      onChange={(e) => cambiar("retryWrites", e.target.checked)}
+                      className="size-3.5 accent-primary"
+                      aria-label="Habilitar retryable writes"
+                    />
+                    Habilitar retryable writes (desactivar en DocumentDB o standalone)
+                  </label>
+                </Fila>
+              )}
 
               {/* --- Fase 80: TLS con archivos ------------------------------------ */}
               <Fila etiqueta="TLS">

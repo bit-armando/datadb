@@ -11,7 +11,7 @@ import { errorToPayload } from "./errors";
 import { beginTxHandler, commitTxHandler, rollbackTxHandler, txStatusHandler } from "./tx";
 import { ddlHandler, explainHandler } from "./inspect";
 import { saveProfileHandler, testProfileHandler, updateProfileHandler } from "./profiles";
-import { disconnectHandler, switchDatabaseHandler } from "./session";
+import { connectHandler, disconnectHandler, switchDatabaseHandler } from "./session";
 import { batchEditHandler } from "./grid";
 import { saveSavedQueryHandler, updateSavedQueryHandler } from "./saved-queries";
 import { cancelQueryHandler, clearHistoryHandler, executeQueryHandler, runningOperationCount } from "./query";
@@ -73,6 +73,47 @@ test("perfiles: campos obligatorios → 400; editar convierte cualquier fallo en
   assert.deepEqual(await failure(() => saveProfileHandler(incompleto)), FIELDS);
   assert.deepEqual(await failure(() => testProfileHandler(incompleto)), FIELDS);
   assert.deepEqual(await failure(() => updateProfileHandler({ id: "x", input: incompleto })), FIELDS);
+
+  const postgresSinUsuario = {
+    type: "postgres",
+    host: "127.0.0.1",
+    port: 5432,
+    user: "",
+    password: "",
+    database: "",
+    name: "pg",
+  } as ConnectionProfileInput;
+  assert.deepEqual(await failure(() => saveProfileHandler(postgresSinUsuario)), FIELDS);
+  assert.deepEqual(await failure(() => testProfileHandler(postgresSinUsuario)), FIELDS);
+  assert.deepEqual(await failure(() => updateProfileHandler({ id: "x", input: postgresSinUsuario })), FIELDS);
+  assert.deepEqual(await failure(() => connectHandler(postgresSinUsuario)), FIELDS);
+});
+
+test("mongodb sin usuario ni contraseña pasa validación de campos en testProfileHandler y connectHandler", async () => {
+  const mongoSinAuth: ConnectionProfileInput = {
+    name: "Mongo local",
+    type: "mongodb",
+    host: "127.0.0.1",
+    port: 27017,
+    user: "",
+    password: "",
+    database: "",
+    tls: { mode: "verificar-ca" },
+  };
+  const testRes = await testProfileHandler(mongoSinAuth);
+  assert.equal(testRes.ok, false);
+  assert.match(testRes.error ?? "", /TLS: falta el archivo de CA/);
+
+  // Evita que `createSession` deje un `setInterval` sin `.unref()` colgado en el proceso de tests.
+  await disconnectHandler({ sessionId: "__init__" });
+  const globalSessions = (globalThis as unknown as Record<string, { cleanupStarted?: boolean } | undefined>)[
+    "__gestordb_sessions__"
+  ];
+  if (globalSessions) globalSessions.cleanupStarted = true;
+
+  const connectErr = await failure(() => connectHandler(mongoSinAuth));
+  assert.notDeepEqual(connectErr, FIELDS);
+  assert.match(connectErr?.message ?? "", /TLS: falta el archivo de CA/);
 });
 
 test("sesión: desconectar sin id → 400; cambiar de base sin datos → 400", async () => {

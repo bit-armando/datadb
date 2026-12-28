@@ -132,3 +132,100 @@ test("un perfil IAM guarda región y perfil AWS en disco, sin secretos", async (
   assert.deepEqual(guardado?.auth, { mode: "iam", region: "us-east-2", awsProfile: "axios-wallet" });
   assert.equal(secretos.has(`db.${perfil.id}`), false);
 });
+
+test("un perfil de Mongo sin usuario ni contraseña se guarda sin secreto y recarga limpio", async () => {
+  const m = await load();
+  const perfil = await m.createProfile({
+    name: "Mongo sin auth",
+    type: "mongodb",
+    host: "10.0.0.5",
+    port: 27017,
+    user: "",
+    password: "",
+    database: "",
+  });
+  assert.equal(perfil.hasPassword, false);
+  assert.equal(secretos.has(`db.${perfil.id}`), false);
+
+  const recargado = (await m.loadProfiles()).find((p) => p.id === perfil.id);
+  assert.equal(recargado?.user, "");
+  assert.equal(recargado?.hasPassword, false);
+  assert.equal(recargado?.password, "");
+});
+
+test("editar un perfil de Mongo para quitar usuario y contraseña limpia hasPassword y borra el secreto", async () => {
+  const m = await load();
+  const perfil = await m.createProfile({
+    name: "Mongo con auth",
+    type: "mongodb",
+    host: "10.0.0.6",
+    port: 27017,
+    user: "admin",
+    password: "secreta",
+    database: "admin",
+  });
+  assert.equal(perfil.hasPassword, true);
+  assert.equal(secretos.get(`db.${perfil.id}`), "secreta");
+
+  const actualizado = await m.updateProfile(perfil.id, {
+    name: "Mongo con auth",
+    type: "mongodb",
+    host: "10.0.0.6",
+    port: 27017,
+    user: "",
+    password: "",
+    database: "admin",
+  });
+  assert.equal(actualizado.hasPassword, false);
+  assert.equal(secretos.has(`db.${perfil.id}`), false);
+
+  const recargado = (await m.loadProfiles()).find((p) => p.id === perfil.id);
+  assert.equal(recargado?.hasPassword, false);
+  assert.equal(recargado?.user, "");
+});
+
+test("retryWrites=false en Mongo se persiste y recarga, y se elimina al reactivarlo o cambiar de motor", async () => {
+  const m = await load();
+  const base = {
+    name: "DocumentDB",
+    type: "mongodb" as const,
+    host: "docdb.interno",
+    port: 27017,
+    user: "",
+    password: "",
+    database: "app",
+  };
+
+  const creado = await m.createProfile({ ...base, retryWrites: false });
+  assert.equal(creado.retryWrites, false);
+
+  const leerGuardado = async (id: string) => {
+    const raw = await readFile(path.join(dataDir, "connections.json"), "utf8");
+    const lista = JSON.parse(raw) as Record<string, unknown>[];
+    return lista.find((p) => p.id === id);
+  };
+
+  const enDiscoDeshabilitado = await leerGuardado(creado.id);
+  assert.equal(enDiscoDeshabilitado?.retryWrites, false);
+  assert.equal((await m.loadProfiles()).find((p) => p.id === creado.id)?.retryWrites, false);
+
+  const reactivado = await m.updateProfile(creado.id, { ...base, retryWrites: true });
+  assert.equal("retryWrites" in reactivado, false);
+  const enDiscoReactivado = await leerGuardado(creado.id);
+  assert.equal("retryWrites" in (enDiscoReactivado ?? {}), false);
+  assert.equal("retryWrites" in ((await m.loadProfiles()).find((p) => p.id === creado.id) ?? {}), false);
+
+  await m.updateProfile(creado.id, { ...base, retryWrites: false });
+  assert.equal((await leerGuardado(creado.id))?.retryWrites, false);
+
+  const cambiado = await m.updateProfile(creado.id, {
+    ...base,
+    type: "postgres",
+    port: 5432,
+    retryWrites: false,
+  });
+  assert.equal("retryWrites" in cambiado, false);
+  const enDiscoPostgres = await leerGuardado(creado.id);
+  assert.equal("retryWrites" in (enDiscoPostgres ?? {}), false);
+  assert.equal("retryWrites" in ((await m.loadProfiles()).find((p) => p.id === creado.id) ?? {}), false);
+});

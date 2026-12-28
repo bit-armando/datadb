@@ -74,3 +74,38 @@ test("highlightMongoLines handles line and multi-line comments", () => {
     ]
   );
 });
+
+test("highlightMongoLines colors JS shell keywords and template literals", () => {
+  const lines = [
+    "use tae-api",
+    "const total = await db.users.countDocuments({});",
+    "const msg = `Total: ${total}",
+    "fin`;",
+  ];
+  const result = highlightMongoLines(lines);
+
+  assert.deepEqual(sliceTokens(lines[0], result[0]), [
+    ["use", "ld-kw"],
+  ]);
+  assert.deepEqual(
+    sliceTokens(lines[1], result[1]).filter(([, cls]) => cls !== "ld-op"),
+    [
+      ["const", "ld-kw"],
+      ["await", "ld-kw"],
+      ["db", "ld-kw"],
+      ["users", "ld-col"],
+      ["countDocuments", "ld-fn"],
+    ]
+  );
+  assert.deepEqual(
+    sliceTokens(lines[2], result[2]).filter(([, cls]) => cls !== "ld-op"),
+    [
+      ["const", "ld-kw"],
+      ["`Total: ${total}", "ld-str"],
+    ]
+  );
+  assert.deepEqual(
+    sliceTokens(lines[3], result[3]).filter(([, cls]) => cls !== "ld-op"),
+    [["fin`", "ld-str"]]
+  );
+});
