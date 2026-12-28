@@ -22,6 +22,7 @@ import { pgReadOnlyPoolOptions } from "./read-only-session";
 import {
   OIDS_TEXTO_CRUDO,
   OIDS_TEXTO_CRUDO_ARRAY,
+  PG_PRIMARY_KEY_COLUMNS_SQL,
   oidsDeOrigen,
   origenesPg,
   pgTypeName,
@@ -138,23 +139,7 @@ export class PostgresDriver implements DatabaseDriver {
           [schemaName, tableName]
         );
 
-        const { rows: pkRows } = await this.pool.query<{
-          column_name: string;
-        }>(
-          `
-          SELECT kcu.column_name
-          FROM information_schema.table_constraints tc
-          JOIN information_schema.key_column_usage kcu
-            ON tc.constraint_name = kcu.constraint_name
-           AND tc.table_schema = kcu.table_schema
-          WHERE tc.constraint_type = 'PRIMARY KEY'
-            AND tc.table_schema = $1
-            AND tc.table_name = $2
-          ORDER BY kcu.ordinal_position
-          `,
-          [schemaName, tableName]
-        );
-        const pkSet = new Set(pkRows.map((r) => r.column_name));
+        const pkSet = new Set(await this.fetchPrimaryKeyColumns(schemaName, tableName));
 
         const { rows: fkRows } = await this.pool.query<{
           column_name: string;
@@ -616,19 +601,7 @@ export class PostgresDriver implements DatabaseDriver {
       [schema, table]
     );
 
-    const { rows: pkRows } = await this.pool.query<{ column_name: string }>(
-      `
-      SELECT kcu.column_name
-      FROM information_schema.table_constraints tc
-      JOIN information_schema.key_column_usage kcu
-        ON tc.constraint_name = kcu.constraint_name
-       AND tc.table_schema = kcu.table_schema
-      WHERE tc.constraint_type = 'PRIMARY KEY'
-        AND tc.table_schema = $1 AND tc.table_name = $2
-      ORDER BY kcu.ordinal_position
-      `,
-      [schema, table]
-    );
+    const pkSet = new Set(await this.fetchPrimaryKeyColumns(schema, table));
 
     const { rows: fkRows } = await this.pool.query<{
       constraint_name: string;
@@ -658,8 +631,6 @@ export class PostgresDriver implements DatabaseDriver {
       `,
       [schema, table]
     );
-
-    const pkSet = new Set(pkRows.map((r) => r.column_name));
 
     const columnLines = columnRows.map((col) => {
       let typeStr = col.data_type;
@@ -699,6 +670,14 @@ export class PostgresDriver implements DatabaseDriver {
     }
 
     return `CREATE TABLE ${this.quote(schema)}.${this.quote(table)} (\n${columnLines.join(",\n")}\n);`;
+  }
+
+  private async fetchPrimaryKeyColumns(schemaName: string, tableName: string): Promise<string[]> {
+    const { rows } = await this.pool.query<{ column_name: string }>(
+      PG_PRIMARY_KEY_COLUMNS_SQL,
+      [schemaName, tableName]
+    );
+    return rows.map((r) => r.column_name);
   }
 
   private quote(ident: string): string {

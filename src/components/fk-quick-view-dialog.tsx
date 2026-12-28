@@ -23,7 +23,9 @@ import { IjIcon } from "@/components/ij-icon";
 import { EditableCell } from "@/components/editable-cell";
 import { useAppState } from "@/hooks/use-app-state";
 import { batchEdit, runQuery as apiRunQuery } from "@/lib/api";
+import { getColumnKind } from "@/lib/column-kind";
 import { quoteIdentifier, quoteValue } from "@/lib/quote";
+import { buscarTabla } from "@/lib/result-origin";
 import { dialectoSql } from "@/shared/connection-net";
 import {
   booleanoParaGuardar,
@@ -111,6 +113,33 @@ function formatCellPreview(value: unknown, columnType = "") {
   );
 }
 
+function sameCellValue(orig: unknown, nextVal: unknown, colType = ""): boolean {
+  if (Object.is(orig, nextVal)) return true;
+  if (orig == null || nextVal == null) return orig === nextVal;
+  if (getColumnKind(colType) === "number") {
+    const a =
+      typeof orig === "number"
+        ? orig
+        : typeof orig === "string" && orig.trim() !== ""
+          ? Number(orig)
+          : NaN;
+    const b =
+      typeof nextVal === "number"
+        ? nextVal
+        : typeof nextVal === "string" && nextVal.trim() !== ""
+          ? Number(nextVal)
+          : NaN;
+    if (Number.isFinite(a) && Number.isFinite(b) && a === b) {
+      // Evitar falsos positivos en enteros > MAX_SAFE_INTEGER donde Number pierde precisión.
+      if (typeof orig === "string" && !orig.includes(".") && Math.abs(a) > Number.MAX_SAFE_INTEGER) {
+        return false;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 function formatCompactOldValue(value: unknown, columnType = ""): string {
   const pintada = pintarCelda(value, columnType);
   if (pintada.esNulo) return "NULL";
@@ -140,9 +169,8 @@ function FkQuickViewBody({
   const [copiedJson, setCopiedJson] = React.useState(false);
 
   const pkColumn = React.useMemo(() => {
-    const node = schema?.find((s) => s.name === target.schema);
-    const table = node?.tables.find((t) => t.name === target.table);
-    const pks = table?.columns.filter((c) => c.isPrimaryKey) ?? [];
+    const found = schema ? buscarTabla(schema, target.schema || undefined, target.table) : null;
+    const pks = found?.tabla.columns.filter((c) => c.isPrimaryKey) ?? [];
     return pks.length === 1 ? pks[0].name : null;
   }, [schema, target.schema, target.table]);
 
@@ -209,11 +237,11 @@ function FkQuickViewBody({
     );
   }, [columns, filterText]);
 
-  function setColEdit(colName: string, nextVal: unknown) {
+  function setColEdit(colName: string, nextVal: unknown, colType = "") {
     if (!currentRow) return;
     const orig = currentRow[colName];
     setEdits((prev) => {
-      if (Object.is(orig, nextVal)) {
+      if (sameCellValue(orig, nextVal, colType)) {
         const copy = { ...prev };
         delete copy[colName];
         return copy;
@@ -441,9 +469,15 @@ function FkQuickViewBody({
                 return (
                   <div
                     key={col.name}
+                    onDoubleClick={() => {
+                      if (colEditable && !isEditingThis) {
+                        setEditingCol(col.name);
+                      }
+                    }}
                     className={cn(
                       INSPECTOR_GRID_COLS,
                       "group min-h-[40px] items-start border-b border-gdb-sep/60 border-l-2 px-5 py-2.5 transition-colors",
+                      colEditable && !isEditingThis && "cursor-pointer",
                       !hasEdit && !isMatchedKey && "border-l-transparent hover:bg-gdb-rowhover/60",
                       isMatchedKey && !hasEdit && "border-l-transparent bg-gdb-accent/8 hover:bg-gdb-rowhover/65",
                       hasEdit && "border-l-gdb-accent bg-gdb-diffmod/65 hover:bg-gdb-diffmod/80"
@@ -480,7 +514,7 @@ function FkQuickViewBody({
                               value={val}
                               columnType={colType}
                               onCommit={(nuevo) => {
-                                setColEdit(col.name, nuevo);
+                                setColEdit(col.name, nuevo, colType);
                                 setEditingCol(null);
                               }}
                               onCancel={() => setEditingCol(null)}
@@ -500,34 +534,37 @@ function FkQuickViewBody({
                                 booleanoParaGuardar(currentRow[col.name], !boolVal)
                               )
                             }
-                            title="Clic para alternar true/false"
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            title="Clic para alternar true/false · Doble clic en la fila para elegir NULL"
                             className="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gdb-focus"
                           >
                             {formatCellPreview(val, colType)}
                           </button>
                           <span className="hidden shrink-0 text-[11px] text-gdb-muted group-hover:inline">
-                            Clic para alternar
+                            Clic para alternar · Doble clic edita
                           </span>
                         </div>
                       ) : colEditable ? (
-                        <div className="flex items-start justify-between gap-3">
-                          <div
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => setEditingCol(col.name)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === "F2") {
-                                e.preventDefault();
-                                setEditingCol(col.name);
-                              }
-                            }}
-                            title="Clic para editar valor"
-                            className="-mx-1.5 -my-0.5 min-w-0 max-w-full cursor-text rounded border border-transparent px-1.5 py-0.5 transition-colors hover:border-gdb-border hover:bg-gdb-rowhover/50 focus-visible:border-gdb-focus focus-visible:outline-none"
-                          >
-                            {formatCellPreview(val, colType)}
-                          </div>
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setEditingCol(col.name)}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setEditingCol(col.name);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === "F2") {
+                              e.preventDefault();
+                              setEditingCol(col.name);
+                            }
+                          }}
+                          title="Clic o doble clic para editar valor"
+                          className="-mx-1.5 -my-0.5 flex w-full cursor-text items-start justify-between gap-3 rounded border border-transparent px-1.5 py-0.5 transition-colors hover:border-gdb-border hover:bg-gdb-rowhover/50 focus-visible:border-gdb-focus focus-visible:outline-none"
+                        >
+                          <div className="min-w-0 flex-1">{formatCellPreview(val, colType)}</div>
                           <span className="hidden shrink-0 pt-0.5 text-[11px] text-gdb-muted group-hover:inline">
-                            Clic para editar
+                            Clic o doble clic para editar
                           </span>
                         </div>
                       ) : (
@@ -553,6 +590,7 @@ function FkQuickViewBody({
                           <button
                             type="button"
                             onClick={() => restoreCol(col.name)}
+                            onDoubleClick={(e) => e.stopPropagation()}
                             className="inline-flex items-center gap-1 rounded border border-gdb-border bg-gdb-field px-2 py-[1px] text-[11.5px] font-medium text-gdb-fg transition-colors hover:bg-gdb-rowhover hover:text-gdb-fgstrong"
                           >
                             <RotateCcwIcon className="size-3" />
@@ -571,13 +609,13 @@ function FkQuickViewBody({
         {/* Pie del modal */}
         <DialogFooter className="mx-0 mb-0 flex flex-wrap items-center justify-between gap-3 rounded-b-none border-t border-gdb-sep bg-gdb-chrome px-5 py-3 sm:flex-row sm:justify-between">
           <div className="flex flex-wrap items-center gap-3.5">
-            {rows.length > 0 && (
+            {rows.length > 1 && (
               <div className="inline-flex items-center gap-1.5" aria-label="Paginación de filas relacionadas">
                 <Button
                   type="button"
                   size="icon-sm"
                   variant="outline"
-                  disabled={rowIndex <= 0 || rows.length <= 1}
+                  disabled={rowIndex <= 0}
                   aria-label="Fila anterior"
                   onClick={() => {
                     setEdits({});
@@ -595,7 +633,7 @@ function FkQuickViewBody({
                   type="button"
                   size="icon-sm"
                   variant="outline"
-                  disabled={rowIndex >= rows.length - 1 || rows.length <= 1}
+                  disabled={rowIndex >= rows.length - 1}
                   aria-label="Fila siguiente"
                   onClick={() => {
                     setEdits({});

@@ -4,6 +4,7 @@ import {
   pgTypeName,
   OIDS_TEXTO_CRUDO,
   OIDS_TEXTO_CRUDO_ARRAY,
+  PG_PRIMARY_KEY_COLUMNS_SQL,
 } from "./pg-types";
 import { getColumnKind } from "@/lib/column-kind";
 
@@ -77,5 +78,16 @@ describe("OIDs que se leen como texto crudo", () => {
     for (const oid of [...OIDS_TEXTO_CRUDO, ...OIDS_TEXTO_CRUDO_ARRAY]) {
       assert.notEqual(pgTypeName(oid), String(oid), `al OID ${oid} le falta el nombre`);
     }
+  });
+});
+
+describe("PG_PRIMARY_KEY_COLUMNS_SQL", () => {
+  test("queries pg_catalog.pg_constraint without relying on information_schema", () => {
+    assert.match(PG_PRIMARY_KEY_COLUMNS_SQL, /pg_catalog\.pg_constraint/);
+    assert.match(PG_PRIMARY_KEY_COLUMNS_SQL, /c\.contype\s*=\s*'p'/);
+    assert.match(PG_PRIMARY_KEY_COLUMNS_SQL, /ORDER BY\s+ck\.ord/);
+    assert.match(PG_PRIMARY_KEY_COLUMNS_SQL, /NOT\s+a\.attisdropped/);
+    assert.doesNotMatch(PG_PRIMARY_KEY_COLUMNS_SQL, /information_schema\.table_constraints/);
+    assert.doesNotMatch(PG_PRIMARY_KEY_COLUMNS_SQL, /information_schema\.key_column_usage/);
   });
 });

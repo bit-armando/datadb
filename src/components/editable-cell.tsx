@@ -535,12 +535,13 @@ export function EditableCell({ value, columnType, onCommit, onCancel, enLinea = 
   // antes se perdía el dato existente en cuanto el usuario entraba en modo
   // edición (mostraba un input en blanco aunque la celda tuviera contenido).
   // Para boolean el <Select> espera el string "true"/"false" (o "" para NULL).
-  const [draft, setDraft] = React.useState(() => {
+  const [initialDraft] = React.useState(() => {
     if (value === null || value === undefined) return "";
     if (kind === "boolean") return String(value === true || value === "true");
     // jsonb/arrays llegan como objeto: editar el JSON, no "[object Object]" (que además se guardaría tal cual).
     return cellText(value) ?? "";
   });
+  const [draft, setDraft] = React.useState(initialDraft);
 
   const ref = React.useRef<HTMLInputElement>(null);
   React.useEffect(() => {
@@ -577,6 +578,12 @@ export function EditableCell({ value, columnType, onCommit, onCancel, enLinea = 
   const commit = React.useCallback(() => {
     if (yaConfirmado.current) return;
     yaConfirmado.current = true;
+    // Si el texto no cambió respecto al valor inicial (p. ej. decimal "150.00" que llega como string),
+    // devolver el valor original intacto para no marcar cambios falsos ni recortar ceros/precisión.
+    if (draft === initialDraft) {
+      onCommit(value);
+      return;
+    }
     if (kind === "boolean") {
       if (draft === "") onCommit(null);
       else onCommit(draft === "true");
@@ -586,7 +593,7 @@ export function EditableCell({ value, columnType, onCommit, onCancel, enLinea = 
     } else {
       onCommit(draft === "" ? null : draft);
     }
-  }, [draft, kind, onCommit]);
+  }, [draft, initialDraft, kind, onCommit, value]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter") { e.preventDefault(); commit(); }

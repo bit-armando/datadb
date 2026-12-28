@@ -35,7 +35,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { AiDataDialog } from "./ai-data-dialog";
 import { batchEdit } from "@/lib/api";
-import { motivoDeSoloLectura } from "@/lib/result-origin";
+import { fksDesdeResultado, motivoDeSoloLectura } from "@/lib/result-origin";
 import { columnKey } from "@/lib/query-columns";
 import { useAppState, useActiveSession } from "@/hooks/use-app-state";
 import {
@@ -66,6 +66,7 @@ type RowData = Record<string, unknown> & { __newId?: string };
 interface ResultsGridProps {
   result: QueryResult;
   tableContext: TableContext | null;
+  sql?: string;
   onNavigateFk?: (
     schema: string,
     table: string,
@@ -104,6 +105,7 @@ function newId() {
 export const ResultsGrid = React.memo(function ResultsGrid({
   result,
   tableContext,
+  sql,
   onNavigateFk,
   onRefresh,
   offset = 0,
@@ -112,10 +114,21 @@ export const ResultsGrid = React.memo(function ResultsGrid({
   filtros: filtrosDeFuera,
   onCambiarFiltros,
 }: ResultsGridProps) {
-  const { aiSettings } = useAppState();
+  const { aiSettings, schema } = useAppState();
   // Ediciones en la grilla van contra la sesión de la consola con foco.
   const session = useActiveSession();
   const { maxRows, formatoDeCopia } = useDataSettings();
+
+  const fksPorColumna = React.useMemo(
+    () =>
+      fksDesdeResultado(result.columns, schema, {
+        tableContext,
+        sql,
+        defaultSchema: session?.database,
+        permitirFallbackSql: session?.type !== "mysql" && session?.type !== "postgres",
+      }),
+    [result.columns, schema, tableContext, sql, session?.database, session?.type]
+  );
   /**
    * R99-A: anchos de columna PERSISTENTES de esta rejilla (store `datadb-grid-widths-v1`, en
    * `lib/grid-widths.ts`). Se persisten porque redimensionar es una preferencia de comodidad del
@@ -693,10 +706,16 @@ export const ResultsGrid = React.memo(function ResultsGrid({
         if (!onNavigateFk) return false;
         const celda = celdaDeEstaRejilla.current;
         if (!celda) return false;
-        const real = columnaReal(celda.columna);
-        const meta = tableContext?.columns.find((c) => c.name === real);
-        if (!meta?.fk) return false;
-        onNavigateFk(meta.fk.schema, meta.fk.table, meta.fk.column, celda.valor, tableContext?.table, real);
+        const resolved = fksPorColumna.get(celda.columna);
+        if (!resolved || celda.valor === null || celda.valor === undefined) return false;
+        onNavigateFk(
+          resolved.fk.schema,
+          resolved.fk.table,
+          resolved.fk.column,
+          celda.valor,
+          resolved.sourceTable,
+          resolved.sourceColumn
+        );
         return true;
       },
       // #18 Refresh (⌘R): re-ejecutar la consulta de ESTA rejilla. `onRefresh` es el prop que ya
@@ -719,12 +738,18 @@ export const ResultsGrid = React.memo(function ResultsGrid({
    */
   const fkDelMenu = React.useMemo(() => {
     if (!menuContextual) return null;
-    const real = columnaReal(menuContextual.columna);
-    const meta = tableContext?.columns.find((c) => c.name === real);
+    const resolved = fksPorColumna.get(menuContextual.columna);
     const fila = editedData[menuContextual.indice];
-    if (!meta?.fk || !fila) return null;
-    return { fk: meta.fk, valor: fila[menuContextual.columna], sourceColumn: real };
-  }, [menuContextual, tableContext, editedData, columnaReal]);
+    if (!resolved || !fila) return null;
+    const valor = fila[menuContextual.columna];
+    if (valor === null || valor === undefined) return null;
+    return {
+      fk: resolved.fk,
+      valor,
+      sourceTable: resolved.sourceTable,
+      sourceColumn: resolved.sourceColumn,
+    };
+  }, [menuContextual, fksPorColumna, editedData]);
 
   return (
     <div ref={rejillaRef} data-testid={TESTID_REJILLA} className="flex h-full flex-col overflow-hidden">
@@ -1042,18 +1067,24 @@ export const ResultsGrid = React.memo(function ResultsGrid({
               return editedCells.has(`${fila[pkKey]}::${nombre}`);
             }}
             esColumnaFk={
-              onNavigateFk && tableContext
-                ? (nombre) => Boolean(tableContext.columns.find((c) => c.name === columnaReal(nombre))?.fk)
+              onNavigateFk && fksPorColumna.size > 0
+                ? (nombre) => fksPorColumna.has(nombre)
                 : undefined
             }
             onClickFk={
-              onNavigateFk && tableContext
+              onNavigateFk && fksPorColumna.size > 0
                 ? (nombre, indiceOriginal) => {
-                    const real = columnaReal(nombre);
-                    const meta = tableContext.columns.find((c) => c.name === real);
+                    const resolved = fksPorColumna.get(nombre);
                     const fila = editedData[indiceOriginal];
-                    if (!meta?.fk || !fila) return;
-                    onNavigateFk(meta.fk.schema, meta.fk.table, meta.fk.column, fila[nombre], tableContext.table, real);
+                    if (!resolved || !fila) return;
+                    onNavigateFk(
+                      resolved.fk.schema,
+                      resolved.fk.table,
+                      resolved.fk.column,
+                      fila[nombre],
+                      resolved.sourceTable,
+                      resolved.sourceColumn
+                    );
                   }
                 : undefined
             }
@@ -1214,13 +1245,16 @@ export const ResultsGrid = React.memo(function ResultsGrid({
                     fkDelMenu.fk.table,
                     fkDelMenu.fk.column,
                     fkDelMenu.valor,
-                    tableContext?.table,
+                    fkDelMenu.sourceTable,
                     fkDelMenu.sourceColumn
                   );
                 }}
               >
                 <IjIcon name="foreignKey" />
                 <span className="flex-1">Ir a la referenciada</span>
+                <DropdownMenuShortcut>
+                  {fkDelMenu.fk.table}.{fkDelMenu.fk.column}
+                </DropdownMenuShortcut>
               </DropdownMenuItem>
             </>
           )}

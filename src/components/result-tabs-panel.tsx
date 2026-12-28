@@ -162,6 +162,7 @@ export function ResultTabsPanel({
                 <ResultsGrid
                   result={activeTab.result}
                   tableContext={activeTab.tableContext}
+                  sql={activeTab.sql}
                   onNavigateFk={onNavigateFk}
                   onRefresh={onRefresh}
                   offset={activeTab.offset ?? 0}

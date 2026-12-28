@@ -33,26 +33,223 @@
  * (`batchEdit`) es de una tabla, y partirlo por tablas es un cambio aparte.
  */
 import { columnKey } from "./query-columns";
-import type { QueryColumn, SchemaNode, TableContext, TableMeta } from "@/lib/types";
+import { extractScopeTables, resolveTableInSchema } from "./sql-scope";
+import type {
+  ColumnMeta,
+  ForeignKeyRef,
+  QueryColumn,
+  SchemaNode,
+  TableContext,
+  TableMeta,
+} from "@/lib/types";
 
-/** Busca la tabla de un origen en el esquema cargado: primero por esquema exacto, luego por nombre único. */
-function buscarTabla(
+/**
+ * Busca la tabla de un origen en el esquema cargado:
+ * 1. Si se pasa `schema`: coincidencia exacta, luego fallback case-insensitive único dentro de ese esquema.
+ * 2. Si se omite `schema` (o no se encontró en el esquema explícito):
+ *    - Si `!schema` y hay `defaultSchema`, busca primero allí (exacto, luego case-insensitive único).
+ *    - En todos los esquemas: coincidencia exacta única por nombre de tabla, luego case-insensitive única.
+ */
+export function buscarTabla(
   esquemas: readonly SchemaNode[],
   schema: string | undefined,
-  tabla: string
+  tabla: string,
+  defaultSchema?: string
 ): { schema: string; tabla: TableMeta } | null {
   if (schema) {
     const nodo = esquemas.find((s) => s.name === schema);
     const t = nodo?.tables.find((x) => x.name === tabla);
     if (nodo && t) return { schema: nodo.name, tabla: t };
+
+    const schemaLower = schema.toLowerCase();
+    const tablaLower = tabla.toLowerCase();
+    const matches = esquemas
+      .filter((s) => s.name.toLowerCase() === schemaLower)
+      .flatMap((s) =>
+        s.tables
+          .filter((x) => x.name.toLowerCase() === tablaLower)
+          .map((x) => ({ schema: s.name, tabla: x }))
+      );
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) return null;
   }
+
+  if (!schema && defaultSchema) {
+    const defNodo = esquemas.find((s) => s.name === defaultSchema);
+    const defExact = defNodo?.tables.find((x) => x.name === tabla);
+    if (defNodo && defExact) return { schema: defNodo.name, tabla: defExact };
+
+    const defSchemaLower = defaultSchema.toLowerCase();
+    const tablaLower = tabla.toLowerCase();
+    const defMatches = esquemas
+      .filter((s) => s.name.toLowerCase() === defSchemaLower)
+      .flatMap((s) =>
+        s.tables
+          .filter((x) => x.name.toLowerCase() === tablaLower)
+          .map((x) => ({ schema: s.name, tabla: x }))
+      );
+    if (defMatches.length === 1) return defMatches[0];
+    if (defMatches.length > 1) return null;
+  }
+
   // Sin esquema (o con uno que el árbol no trae con ese nombre): solo vale si el nombre es ÚNICO
   // en todo lo cargado. Con la misma tabla en dos bases (pasa en el MySQL del usuario) adivinar
   // cuál es sería mandar el UPDATE a la base equivocada.
   const coincidencias = esquemas.flatMap((s) =>
     s.tables.filter((t) => t.name === tabla).map((t) => ({ schema: s.name, tabla: t }))
   );
-  return coincidencias.length === 1 ? coincidencias[0] : null;
+  if (coincidencias.length === 1) return coincidencias[0];
+  if (coincidencias.length > 1) return null;
+
+  const tablaLower = tabla.toLowerCase();
+  const ciCoincidencias = esquemas.flatMap((s) =>
+    s.tables
+      .filter((t) => t.name.toLowerCase() === tablaLower)
+      .map((t) => ({ schema: s.name, tabla: t }))
+  );
+  return ciCoincidencias.length === 1 ? ciCoincidencias[0] : null;
+}
+
+function buscarColumna(columns: readonly ColumnMeta[], name: string): ColumnMeta | undefined {
+  const exact = columns.find((c) => c.name === name);
+  if (exact) return exact;
+  const lower = name.toLowerCase();
+  const matches = columns.filter((c) => c.name.toLowerCase() === lower);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export interface FkDeColumna {
+  fk: ForeignKeyRef;
+  sourceSchema: string;
+  sourceTable: string;
+  sourceColumn: string;
+}
+
+export interface OpcionesFkDeResultado {
+  tableContext?: TableContext | null;
+  sql?: string;
+  defaultSchema?: string;
+  permitirFallbackSql?: boolean;
+}
+
+/**
+ * Resuelve qué columnas de un resultado corresponden a claves foráneas, sin requerir PK en el
+ * SELECT. Opera en 3 niveles: origen del driver (MySQL/Postgres), `tableContext` para columnas sin
+ * origen, y fallback por alcance SQL para motores sin `origen` (p. ej. SQL Server).
+ */
+export function fksDesdeResultado(
+  columnas: readonly QueryColumn[],
+  esquemas: readonly SchemaNode[] | null | undefined,
+  opciones?: OpcionesFkDeResultado
+): Map<string, FkDeColumna> {
+  const resultado = new Map<string, FkDeColumna>();
+  if (columnas.length === 0) return resultado;
+
+  // 1. Origen reportado por el driver (MySQL & Postgres).
+  if (esquemas && esquemas.length > 0) {
+    for (const col of columnas) {
+      if (!col.origen) continue;
+      const encontrada = buscarTabla(
+        esquemas,
+        col.origen.schema,
+        col.origen.table,
+        opciones?.defaultSchema
+      );
+      if (!encontrada) continue;
+      const meta = buscarColumna(encontrada.tabla.columns, col.origen.column);
+      if (!meta?.fk) continue;
+      resultado.set(columnKey(col), {
+        fk: meta.fk,
+        sourceSchema: encontrada.schema,
+        sourceTable: encontrada.tabla.name,
+        sourceColumn: meta.name,
+      });
+    }
+  }
+
+  // 2. Fallback desde tableContext únicamente para columnas sin col.origen.
+  const tableContext = opciones?.tableContext;
+  if (tableContext) {
+    for (const col of columnas) {
+      if (col.origen) continue;
+      const key = columnKey(col);
+      if (resultado.has(key)) continue;
+      const real = tableContext.columnasDelResultado
+        ? tableContext.columnasDelResultado[key]
+        : key;
+      if (real === undefined) continue;
+      const meta = buscarColumna(tableContext.columns, real);
+      if (!meta?.fk) continue;
+      resultado.set(key, {
+        fk: meta.fk,
+        sourceSchema: tableContext.schema,
+        sourceTable: tableContext.table,
+        sourceColumn: meta.name,
+      });
+    }
+  }
+
+  // 3. Fallback por SQL scope (SQL Server / motores sin driver `origen`).
+  if (
+    !tieneOrigenes(columnas) &&
+    opciones?.permitirFallbackSql &&
+    opciones?.sql &&
+    esquemas &&
+    esquemas.length > 0
+  ) {
+    const scopeTables = extractScopeTables(opciones.sql);
+    const resolvedTables: Array<{ schema: string; table: TableMeta }> = [];
+    const seenTables = new Set<string>();
+    for (const st of scopeTables) {
+      const resolved = resolveTableInSchema(
+        esquemas as SchemaNode[],
+        st.table,
+        st.schema,
+        opciones.defaultSchema
+      );
+      if (!resolved) continue;
+      const tableKey = `${resolved.schema}\u0000${resolved.table.name}`;
+      if (seenTables.has(tableKey)) continue;
+      seenTables.add(tableKey);
+      resolvedTables.push(resolved);
+    }
+
+    if (resolvedTables.length > 0) {
+      for (const col of columnas) {
+        const key = columnKey(col);
+        if (resultado.has(key)) continue;
+        const matches: Array<{ resolved: { schema: string; table: TableMeta }; meta: ColumnMeta }> = [];
+        for (const resolved of resolvedTables) {
+          const meta = buscarColumna(resolved.table.columns, col.name);
+          if (meta) {
+            matches.push({ resolved, meta });
+          }
+        }
+        if (matches.length === 0) continue;
+        const firstFk = matches[0].meta.fk;
+        if (!firstFk) continue;
+        const normSchema = firstFk.schema.toLowerCase();
+        const normTable = firstFk.table.toLowerCase();
+        const normCol = firstFk.column.toLowerCase();
+        const allSameFk = matches.every(
+          ({ meta }) =>
+            meta.fk !== undefined &&
+            meta.fk.schema.toLowerCase() === normSchema &&
+            meta.fk.table.toLowerCase() === normTable &&
+            meta.fk.column.toLowerCase() === normCol
+        );
+        if (!allSameFk) continue;
+        resultado.set(key, {
+          fk: firstFk,
+          sourceSchema: matches[0].resolved.schema,
+          sourceTable: matches[0].resolved.table.name,
+          sourceColumn: matches[0].meta.name,
+        });
+      }
+    }
+  }
+
+  return resultado;
 }
 
 /**

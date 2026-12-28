@@ -1,6 +1,11 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { contextoDesdeOrigenes, motivoDeSoloLectura, tieneOrigenes } from "./result-origin";
+import {
+  contextoDesdeOrigenes,
+  fksDesdeResultado,
+  motivoDeSoloLectura,
+  tieneOrigenes,
+} from "./result-origin";
 import { parseSingleTable } from "./sql-parser";
 import { origenMysql } from "@/server/db/mysql-types";
 import { oidsDeOrigen, origenesPg } from "@/server/db/pg-types";
@@ -202,5 +207,254 @@ describe("parseSingleTable con alias (R94)", () => {
     assert.deepEqual(parseSingleTable("select * from public.clientes AS c"), { schema: "public", table: "clientes" });
     assert.deepEqual(parseSingleTable('select * from "mi tabla"'), { table: "mi tabla" });
     assert.deepEqual(parseSingleTable('select * from "mi tabla" t'), { table: "mi tabla" });
+  });
+});
+
+describe("fksDesdeResultado", () => {
+  const fkCol = (
+    name: string,
+    fkSchema: string,
+    fkTable: string,
+    fkColumn: string,
+    isPrimaryKey = false
+  ): ColumnMeta => ({
+    name,
+    type: "int",
+    isPrimaryKey,
+    nullable: !isPrimaryKey,
+    fk: { schema: fkSchema, table: fkTable, column: fkColumn },
+  });
+
+  const DEPOSIT_BANK_CLIENT = "deposits_depositbankclient";
+  const FK_ESQUEMAS: SchemaNode[] = [
+    esquema("acme", {
+      [DEPOSIT_BANK_CLIENT]: [
+        col("id", true),
+        fkCol("bank_deposit_id", "acme", "banks_deposit", "id"),
+        fkCol("client_deposit_id", "acme", "clients_deposit", "id"),
+        col("creation_user"),
+      ],
+      banks_deposit: [col("id", true), col("name"), fkCol("bank_id", "acme", "banks_bank", "id")],
+      clients_deposit: [col("id", true), col("amount")],
+      banks_bank: [col("id", true), col("name")],
+    }),
+  ];
+
+  test("SELECT de una sola tabla sin PK resuelve todas sus FKs desde origen", () => {
+    const columnas: QueryColumn[] = [
+      {
+        name: "bank_deposit_id",
+        type: "int",
+        origen: { schema: "acme", table: DEPOSIT_BANK_CLIENT, column: "bank_deposit_id" },
+      },
+      {
+        name: "client_deposit_id",
+        type: "int",
+        origen: { schema: "acme", table: DEPOSIT_BANK_CLIENT, column: "client_deposit_id" },
+      },
+      {
+        name: "creation_user",
+        type: "varchar",
+        origen: { schema: "acme", table: DEPOSIT_BANK_CLIENT, column: "creation_user" },
+      },
+    ];
+    assert.equal(contextoDesdeOrigenes(columnas, FK_ESQUEMAS), null);
+
+    const fks = fksDesdeResultado(columnas, FK_ESQUEMAS);
+    assert.equal(fks.size, 2);
+    assert.deepEqual(fks.get("bank_deposit_id"), {
+      fk: { schema: "acme", table: "banks_deposit", column: "id" },
+      sourceSchema: "acme",
+      sourceTable: DEPOSIT_BANK_CLIENT,
+      sourceColumn: "bank_deposit_id",
+    });
+    assert.deepEqual(fks.get("client_deposit_id"), {
+      fk: { schema: "acme", table: "clients_deposit", column: "id" },
+      sourceSchema: "acme",
+      sourceTable: DEPOSIT_BANK_CLIENT,
+      sourceColumn: "client_deposit_id",
+    });
+    assert.equal(fks.get("creation_user"), undefined);
+  });
+
+  test("INNER JOIN entre múltiples tablas (con y sin PK) resuelve FKs de TODAS las tablas", () => {
+    const sinPk: QueryColumn[] = [
+      {
+        name: "client_deposit_id",
+        type: "int",
+        origen: { schema: "acme", table: DEPOSIT_BANK_CLIENT, column: "client_deposit_id" },
+      },
+      {
+        name: "bank_id",
+        type: "int",
+        origen: { schema: "acme", table: "banks_deposit", column: "bank_id" },
+      },
+    ];
+    const fksSinPk = fksDesdeResultado(sinPk, FK_ESQUEMAS);
+    assert.equal(fksSinPk.size, 2);
+    assert.equal(fksSinPk.get("client_deposit_id")?.sourceTable, DEPOSIT_BANK_CLIENT);
+    assert.equal(fksSinPk.get("bank_id")?.sourceTable, "banks_deposit");
+    assert.equal(fksSinPk.get("bank_id")?.fk.table, "banks_bank");
+
+    const conPk: QueryColumn[] = [
+      {
+        name: "id",
+        type: "int",
+        origen: { schema: "acme", table: DEPOSIT_BANK_CLIENT, column: "id" },
+      },
+      ...sinPk,
+    ];
+    const ctx = contextoDesdeOrigenes(conPk, FK_ESQUEMAS);
+    assert.equal(ctx?.table, DEPOSIT_BANK_CLIENT);
+    const fksConPk = fksDesdeResultado(conPk, FK_ESQUEMAS, { tableContext: ctx });
+    assert.equal(fksConPk.size, 2);
+    assert.equal(fksConPk.get("client_deposit_id")?.sourceTable, DEPOSIT_BANK_CLIENT);
+    assert.equal(fksConPk.get("bank_id")?.sourceTable, "banks_deposit");
+  });
+
+  test("alias de columna y claves desambiguadas (key) resuelven la FK de su propia tabla", () => {
+    const esquemasHomologos: SchemaNode[] = [
+      esquema("acme", {
+        [DEPOSIT_BANK_CLIENT]: [
+          col("id", true),
+          fkCol("bank_deposit_id", "acme", "banks_deposit", "id"),
+        ],
+        other_table: [
+          col("id", true),
+          fkCol("bank_deposit_id", "acme", "other_target", "id"),
+        ],
+      }),
+    ];
+    const columnas: QueryColumn[] = [
+      {
+        name: "dep_id",
+        type: "int",
+        origen: { schema: "acme", table: DEPOSIT_BANK_CLIENT, column: "bank_deposit_id" },
+      },
+      {
+        name: "bank_deposit_id",
+        key: "bank_deposit_id_2",
+        type: "int",
+        origen: { schema: "acme", table: "other_table", column: "bank_deposit_id" },
+      },
+    ];
+    const fks = fksDesdeResultado(columnas, esquemasHomologos);
+    assert.equal(fks.size, 2);
+    assert.deepEqual(fks.get("dep_id"), {
+      fk: { schema: "acme", table: "banks_deposit", column: "id" },
+      sourceSchema: "acme",
+      sourceTable: DEPOSIT_BANK_CLIENT,
+      sourceColumn: "bank_deposit_id",
+    });
+    assert.deepEqual(fks.get("bank_deposit_id_2"), {
+      fk: { schema: "acme", table: "other_target", column: "id" },
+      sourceSchema: "acme",
+      sourceTable: "other_table",
+      sourceColumn: "bank_deposit_id",
+    });
+  });
+
+  test("columna sin FK con col.origen de tabla B NO hereda FK de tableContext de tabla A", () => {
+    const esquemasHomologos: SchemaNode[] = [
+      esquema("acme", {
+        tabla_a: [col("id", true), fkCol("shared_col", "acme", "banks_deposit", "id")],
+        tabla_b: [col("id", true), col("shared_col")],
+      }),
+    ];
+    const columnas: QueryColumn[] = [
+      { name: "id", type: "int", origen: { schema: "acme", table: "tabla_a", column: "id" } },
+      { name: "shared_col", type: "int", origen: { schema: "acme", table: "tabla_b", column: "shared_col" } },
+    ];
+    const tableContext = {
+      schema: "acme",
+      table: "tabla_a",
+      pkColumns: [col("id", true)],
+      columns: esquemasHomologos[0].tables[0].columns,
+    };
+    const fks = fksDesdeResultado(columnas, esquemasHomologos, { tableContext });
+    assert.equal(fks.size, 0);
+  });
+
+  test("fallback a tableContext cuando col.origen está ausente", () => {
+    const columnas: QueryColumn[] = [
+      { name: "id", type: "int" },
+      { name: "bank_deposit_id", type: "int" },
+    ];
+    const tableContext = {
+      schema: "acme",
+      table: DEPOSIT_BANK_CLIENT,
+      pkColumns: [col("id", true)],
+      columns: FK_ESQUEMAS[0].tables[0].columns,
+    };
+    const fks = fksDesdeResultado(columnas, FK_ESQUEMAS, { tableContext });
+    assert.equal(fks.size, 1);
+    assert.deepEqual(fks.get("bank_deposit_id"), {
+      fk: { schema: "acme", table: "banks_deposit", column: "id" },
+      sourceSchema: "acme",
+      sourceTable: DEPOSIT_BANK_CLIENT,
+      sourceColumn: "bank_deposit_id",
+    });
+  });
+
+  test("fallback SQL scope resuelve FKs sin PK en tabla única y JOIN, y omite columnas ambiguas", () => {
+    const esquemasSql: SchemaNode[] = [
+      esquema("dbo", {
+        [DEPOSIT_BANK_CLIENT]: [
+          col("id", true),
+          fkCol("bank_deposit_id", "dbo", "banks_deposit", "id"),
+          fkCol("client_deposit_id", "dbo", "clients_deposit", "id"),
+          col("shared_name"),
+        ],
+        banks_deposit: [
+          col("id", true),
+          fkCol("bank_id", "dbo", "banks_bank", "id"),
+          fkCol("shared_name", "dbo", "banks_bank", "id"),
+        ],
+        clients_deposit: [
+          col("id", true),
+          fkCol("bank_deposit_id", "dbo", "other_deposit", "id"),
+        ],
+      }),
+    ];
+
+    // Tabla única sin PK
+    const singleCols: QueryColumn[] = [
+      { name: "bank_deposit_id", type: "int" },
+      { name: "client_deposit_id", type: "int" },
+    ];
+    const fksSingle = fksDesdeResultado(singleCols, esquemasSql, {
+      sql: `SELECT bank_deposit_id, client_deposit_id FROM ${DEPOSIT_BANK_CLIENT}`,
+      defaultSchema: "dbo",
+      permitirFallbackSql: true,
+    });
+    assert.equal(fksSingle.size, 2);
+    assert.equal(fksSingle.get("bank_deposit_id")?.fk.table, "banks_deposit");
+    assert.equal(fksSingle.get("client_deposit_id")?.fk.table, "clients_deposit");
+
+    // JOIN: bank_id es único; shared_name tiene FK en una y no en la otra; bank_deposit_id apunta a FKs distintas
+    const joinCols: QueryColumn[] = [
+      { name: "bank_id", type: "int" },
+      { name: "shared_name", type: "int" },
+      { name: "bank_deposit_id", type: "int" },
+    ];
+    const fksJoin = fksDesdeResultado(joinCols, esquemasSql, {
+      sql: `SELECT b.bank_id, d.shared_name, c.bank_deposit_id FROM ${DEPOSIT_BANK_CLIENT} d INNER JOIN banks_deposit b ON b.id = d.bank_deposit_id INNER JOIN clients_deposit c ON c.id = d.client_deposit_id`,
+      defaultSchema: "dbo",
+      permitirFallbackSql: true,
+    });
+    assert.equal(fksJoin.size, 1);
+    assert.equal(fksJoin.get("bank_id")?.fk.table, "banks_bank");
+    assert.equal(fksJoin.get("shared_name"), undefined);
+    assert.equal(fksJoin.get("bank_deposit_id"), undefined);
+  });
+
+  test("permitirFallbackSql: false con columnas de expresión devuelve mapa vacío", () => {
+    const columnas: QueryColumn[] = [{ name: "bank_deposit_id", type: "bigint" }];
+    const fks = fksDesdeResultado(columnas, FK_ESQUEMAS, {
+      sql: `SELECT count(*) AS bank_deposit_id FROM ${DEPOSIT_BANK_CLIENT}`,
+      defaultSchema: "acme",
+      permitirFallbackSql: false,
+    });
+    assert.equal(fks.size, 0);
   });
 });

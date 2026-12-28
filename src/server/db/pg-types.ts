@@ -129,3 +129,25 @@ export function origenesPg(
     return f ? { schema: f.esquema, table: f.tabla, column: f.columna } : undefined;
   });
 }
+
+/**
+ * Primary key columns for a table, read from `pg_catalog.pg_constraint` (`contype = 'p'`).
+ *
+ * `information_schema.table_constraints` hides constraints from roles that only hold `SELECT`
+ * (SQL standard rule in PostgreSQL: requires ownership or INSERT/UPDATE/DELETE/TRUNCATE/
+ * REFERENCES/TRIGGER). Reading `pg_catalog` matches our FK query and exposes PKs regardless of
+ * write privileges.
+ */
+export const PG_PRIMARY_KEY_COLUMNS_SQL = `
+  SELECT a.attname AS column_name
+  FROM pg_catalog.pg_constraint c
+  JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+  JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+  JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS ck(attnum, ord) ON true
+  JOIN pg_catalog.pg_attribute a
+    ON a.attrelid = t.oid AND a.attnum = ck.attnum AND NOT a.attisdropped
+  WHERE c.contype = 'p'
+    AND n.nspname = $1
+    AND t.relname = $2
+  ORDER BY ck.ord
+`;
