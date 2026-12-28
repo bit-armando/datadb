@@ -435,3 +435,24 @@
   font-size: 10px;
   vertical-align: middle;
 }
+
+.ld-inlay-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 15px;
+  line-height: 15px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--gdb-fg) 14%, transparent);
+  background: color-mix(in srgb, var(--gdb-fg) 8%, transparent);
+  color: color-mix(in srgb, var(--gdb-fg) 62%, transparent);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  user-select: none;
+}

@@ -24,7 +24,18 @@ import {
   type Suggestion,
   type SuggestionKind,
 } from "./completion";
+import {
+  HINT_GAP,
+  columnFromX,
+  groupHintsByLine,
+  xEndOfColumn,
+  xOfColumn,
+  type InlayHint,
+  type LineInlayHint,
+} from "./inlay-hints";
 import "./own-editor.css";
+
+export type { InlayHint };
 
 /**
  * El editor propio (spike F2-B). Es la vista; el modelo vive en `@/lib/editor-core/model`.
@@ -101,6 +112,11 @@ export interface OwnEditorProps {
    * el documento se re-colorea en cada pulsación.
    */
   nombres?: NombresConocidos;
+  /**
+   * Inline non-editable inlay hints (e.g. column names inside INSERT ... VALUES (...)).
+   * The editor stays SQL-agnostic and positions hints purely by document offset.
+   */
+  inlayHints?: (text: string) => readonly InlayHint[];
 }
 
 /** Alto de línea y margen superior. El CSS los repite; si cambian, cambian los dos. */
@@ -191,6 +207,7 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
   onElement,
   currentStatement,
   nombres,
+  inlayHints,
 }: OwnEditorProps,
   ref
 ) {
@@ -204,6 +221,7 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
   /** Ancho visible del área de texto: acota el ancho del popup para que no se salga por la derecha. */
   const [viewportWidth, setViewportWidth] = React.useState(640);
   const [charWidth, setCharWidth] = React.useState(7.8);
+  const [hintCharWidth, setHintCharWidth] = React.useState(6.6);
   const [focused, setFocused] = React.useState(false);
   const [composing, setComposing] = React.useState<string | null>(null);
   /** Popup de autocompletado: la ventana que se reemplaza, las opciones y cuál está marcada. */
@@ -241,6 +259,16 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
   const pendingScrollRef = React.useRef(false);
 
   const snapshot = model.snapshot;
+  const rawInlayHints = React.useMemo(
+    () => (inlayHints ? inlayHints(snapshot.text) : []),
+    [inlayHints, snapshot.text]
+  );
+  const hintsByLine = React.useMemo(
+    () => groupHintsByLine(rawInlayHints, (offset) => model.positionAt(offset), hintCharWidth),
+    // `snapshot.text` invalidates line/col offsets when the document changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rawInlayHints, model, snapshot.text, hintCharWidth]
+  );
   const selection = snapshot.selection;
   const selFrom = from(selection);
   const selTo = to(selection);
@@ -318,6 +346,9 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
       ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
       const width = ctx.measureText("M").width;
       if (width > 0) setCharWidth(width);
+      ctx.font = `${cs.fontStyle} 500 11px ${cs.fontFamily}`;
+      const measuredHint = ctx.measureText("M").width;
+      if (measuredHint > 0) setHintCharWidth(measuredHint);
     };
     measure();
     void document.fonts?.ready.then(measure);
@@ -351,7 +382,7 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
     } else if (lineBottom + TOP_PAD > el.scrollTop + el.clientHeight) {
       el.scrollTop = lineBottom + TOP_PAD - el.clientHeight;
     }
-    const left = gutterWidth + col * charWidth;
+    const left = gutterWidth + xOfColumn(col, charWidth, hintsByLine.get(line));
     if (left < el.scrollLeft + gutterWidth) {
       el.scrollLeft = Math.max(0, left - gutterWidth);
     } else if (left + charWidth > el.scrollLeft + el.clientWidth) {
@@ -360,7 +391,7 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
     if (el.scrollTop !== scrollTop) {
       setScrollTop(el.scrollTop);
     }
-  }, [model, selection.head, posicionDe, gutterWidth, charWidth, scrollTop, editVersion]);
+  }, [model, selection.head, posicionDe, gutterWidth, charWidth, hintsByLine, scrollTop, editVersion]);
 
   const commit = React.useCallback(
     (next: { text: string; selection: Selection }) => {
@@ -407,10 +438,10 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
       const y = clientY - rect.top - TOP_PAD + el.scrollTop;
       const indice = clamp(Math.floor(y / LINE_HEIGHT), 0, Math.max(0, totalVisibles - 1));
       const line = lineasVisibles ? (lineasVisibles[indice] ?? 0) : indice;
-      const col = clamp(Math.round(x / charWidth), 0, model.line(line).length);
+      const col = columnFromX(x, model.line(line).length, charWidth, hintsByLine.get(line));
       return model.offsetAt(line, col);
     },
-    [model, totalVisibles, lineasVisibles, gutterWidth, charWidth]
+    [model, totalVisibles, lineasVisibles, gutterWidth, charWidth, hintsByLine]
   );
 
   /** Abre o refresca el popup con el prefijo que hay entre `from` y el cursor. */
@@ -790,27 +821,86 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
     // `snapshot.text` es la dependencia que invalida el ancho al editar.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model, snapshot.text]);
-  const contentWidth = Math.round(gutterWidth + maxLineLength * charWidth + 48);
+  let maxVisualWidth = maxLineLength * charWidth;
+  for (const [lineIdx, lh] of hintsByLine) {
+    const lineLen = lineIdx < model.lineCount ? model.line(lineIdx).length : 0;
+    maxVisualWidth = Math.max(maxVisualWidth, xOfColumn(lineLen, charWidth, lh));
+  }
+  const contentWidth = Math.round(gutterWidth + maxVisualWidth + 48);
 
   const tokensByLine = React.useMemo(
     () => highlightLines(visibleLines, dialecto, nombres),
     [visibleLines, dialecto, nombres]
   );
 
-  const renderTokens = (line: string, tokens: Token[]) => {
-    if (!tokens.length) return line;
+  const renderTokens = (line: string, tokens: Token[], lineHints?: readonly LineInlayHint[]) => {
+    if (!lineHints?.length) {
+      if (!tokens.length) return line;
+      const out: React.ReactNode[] = [];
+      let at = 0;
+      tokens.forEach((token, index) => {
+        if (token.from > at) out.push(line.slice(at, token.from));
+        out.push(
+          <span key={index} className={token.cls}>
+            {line.slice(token.from, token.to)}
+          </span>
+        );
+        at = token.to;
+      });
+      if (at < line.length) out.push(line.slice(at));
+      return out;
+    }
+
     const out: React.ReactNode[] = [];
+    let hi = 0;
+    const pushHintsAt = (col: number) => {
+      while (hi < lineHints.length && lineHints[hi].col <= col) {
+        const h = lineHints[hi];
+        out.push(
+          <span
+            key={`hint-${hi}`}
+            className="ld-inlay-hint"
+            title={h.fullLabel}
+            style={{ width: h.boxWidth, marginRight: HINT_GAP }}
+          >
+            {h.displayText}
+          </span>
+        );
+        hi++;
+      }
+    };
+    const pushSlice = (start: number, end: number, cls: string | null, keyPrefix: string) => {
+      let pos = start;
+      while (pos < end) {
+        if (hi < lineHints.length && lineHints[hi].col <= pos) {
+          pushHintsAt(pos);
+        }
+        const nextHintCol = hi < lineHints.length ? lineHints[hi].col : Infinity;
+        const stop = Math.min(end, nextHintCol);
+        if (stop > pos) {
+          const slice = line.slice(pos, stop);
+          if (cls) {
+            out.push(
+              <span key={`${keyPrefix}-${pos}`} className={cls}>
+                {slice}
+              </span>
+            );
+          } else {
+            out.push(slice);
+          }
+          pos = stop;
+        }
+      }
+    };
+
     let at = 0;
     tokens.forEach((token, index) => {
-      if (token.from > at) out.push(line.slice(at, token.from));
-      out.push(
-        <span key={index} className={token.cls}>
-          {line.slice(token.from, token.to)}
-        </span>
-      );
+      if (token.from > at) pushSlice(at, token.from, null, `p-${index}`);
+      pushSlice(token.from, token.to, token.cls, `t-${index}`);
       at = token.to;
     });
-    if (at < line.length) out.push(line.slice(at));
+    if (at < line.length) pushSlice(at, line.length, null, "tail");
+    pushHintsAt(Infinity);
     return out;
   };
 
@@ -833,20 +923,24 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
       const startCol = Math.max(0, selFrom - lineStart);
       const endCol = Math.min(model.line(i).length, selTo - lineStart);
       const coversNewline = selTo > lineEnd;
-      const width = Math.max(0, (coversNewline ? model.line(i).length - startCol : endCol - startCol) * charWidth);
+      const lineHints = hintsByLine.get(i);
+      const rawEndCol = coversNewline ? model.line(i).length : endCol;
+      const startX = xOfColumn(startCol, charWidth, lineHints);
+      const endX = rawEndCol > startCol ? xEndOfColumn(rawEndCol, charWidth, lineHints) : startX;
+      const width = Math.max(0, endX - startX);
       if (!width && !coversNewline) continue;
       selections.push(
         <div
           key={`sel-${selIndex}-${i}`}
           className="ld-selection"
-          style={{ top: TOP_PAD + posicion * LINE_HEIGHT, left: gutterWidth + startCol * charWidth, width }}
+          style={{ top: TOP_PAD + posicion * LINE_HEIGHT, left: gutterWidth + startX, width }}
         />
       );
     }
   });
 
   const caretIndex = lineasVisibles ? Math.max(0, lineasVisibles.indexOf(caret.line)) : caret.line;
-  const caretLeft = gutterWidth + caret.col * charWidth;
+  const caretLeft = gutterWidth + xOfColumn(caret.col, charWidth, hintsByLine.get(caret.line));
 
   /*
     Contorno de la SENTENCIA ACTUAL (como DataGrip): una línea verde de 1 px alrededor del texto de
@@ -869,7 +963,7 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
   if (sentencia && sentencia.to > sentencia.from) {
     const ini = model.positionAt(sentencia.from);
     const fin = model.positionAt(sentencia.to);
-    const filas: { pos: number; end: number; start: number | null }[] = [];
+    const filas: { pos: number; startX: number; endX: number }[] = [];
     for (let l = ini.line; l <= fin.line; l++) {
       const pos = posicionDe(l);
       if (pos === null) continue;
@@ -877,14 +971,17 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
       const end = l === fin.line ? fin.col : texto.length;
       const primera = texto.search(/\S/);
       const start = l === ini.line ? ini.col : primera >= 0 && primera < end ? primera : null;
-      filas.push({ pos, end, start });
+      const lineHints = hintsByLine.get(l);
+      const startX = start === null ? Infinity : xEndOfColumn(start, charWidth, lineHints);
+      const endX = end > 0 ? xEndOfColumn(end, charWidth, lineHints) : 0;
+      filas.push({ pos, startX, endX });
     }
     if (filas.length) {
-      const leftCol = Math.min(...filas.map((f) => (f.start === null ? Infinity : f.start)));
-      const xL = gutterWidth + (Number.isFinite(leftCol) ? leftCol : 0) * charWidth - 3.5;
+      const leftX = Math.min(...filas.map((f) => f.startX));
+      const xL = gutterWidth + (Number.isFinite(leftX) ? leftX : 0) - 3.5;
       // Escalera: el derecho de cada fila es el máximo de los finales desde ella hasta abajo.
-      const derechos = filas.map((_, k) => Math.max(...filas.slice(k).map((f) => f.end)));
-      const xR = (k: number) => gutterWidth + derechos[k] * charWidth + 3.5;
+      const derechos = filas.map((_, k) => Math.max(...filas.slice(k).map((f) => f.endX)));
+      const xR = (k: number) => gutterWidth + derechos[k] + 3.5;
       const yTop = (k: number) => TOP_PAD + filas[k].pos * LINE_HEIGHT + 0.5;
       const yBottom = TOP_PAD + (filas[filas.length - 1].pos + 1) * LINE_HEIGHT - 0.5;
       let d = `M ${xL} ${yTop(0)} H ${xR(0)}`;
@@ -918,7 +1015,10 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
     popup && popupPos
       ? Math.max(
           gutterWidth,
-          Math.min(gutterWidth + popupPos.col * charWidth, Math.max(contentWidth, viewportWidth) - popupWidth - 12)
+          Math.min(
+            gutterWidth + xOfColumn(popupPos.col, charWidth, hintsByLine.get(popupPos.line)),
+            Math.max(contentWidth, viewportWidth) - popupWidth - 12
+          )
         )
       : 0;
 
@@ -936,14 +1036,17 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
       const end = model.positionAt(Math.max(range.to, range.from + 1));
       const startCol = range.from - model.offsetAt(start.line, 0);
       const endCol = end.line === start.line ? end.col : model.line(start.line).length;
-      const width = Math.max(2, (endCol - startCol) * charWidth);
+      const lineHints = hintsByLine.get(start.line);
+      const startX = xOfColumn(startCol, charWidth, lineHints);
+      const endX = endCol > startCol ? xEndOfColumn(endCol, charWidth, lineHints) : startX;
+      const width = Math.max(2, endX - startX);
       rects.push(
         <div
           key={`${className}-${index}`}
           className={className}
           style={{
             top: TOP_PAD + fila * LINE_HEIGHT,
-            left: gutterWidth + startCol * charWidth,
+            left: gutterWidth + startX,
             width,
           }}
         />
@@ -1050,7 +1153,7 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
                   </button>
                 )}
                 <span className="ld-text" style={{ left: gutterWidth }}>
-                  {renderTokens(model.line(line), tokensByLine[index] ?? [])}
+                  {renderTokens(model.line(line), tokensByLine[index] ?? [], hintsByLine.get(line))}
                   {plegado && pliegue && (
                     <span className="ld-fold-badge" title={`${pliegue.toLine - pliegue.fromLine} líneas plegadas`}>
                       ⋯ {pliegue.toLine - pliegue.fromLine}
@@ -1068,6 +1171,9 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
             const end = model.positionAt(Math.max(d.to, d.from + 1));
             const startCol = d.from - model.offsetAt(start.line, 0);
             const endCol = end.line === start.line ? end.col : model.line(start.line).length;
+            const lineHints = hintsByLine.get(start.line);
+            const startX = xOfColumn(startCol, charWidth, lineHints);
+            const endX = endCol > startCol ? xEndOfColumn(endCol, charWidth, lineHints) : startX;
             return (
               <div
                 key={`lint-${index}`}
@@ -1075,8 +1181,8 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
                 title={d.message}
                 style={{
                   top: TOP_PAD + filaDiag * LINE_HEIGHT,
-                  left: gutterWidth + startCol * charWidth,
-                  width: Math.max(2, (endCol - startCol) * charWidth),
+                  left: gutterWidth + startX,
+                  width: Math.max(2, endX - startX),
                   borderBottomColor: d.severity === "error" ? "var(--gdb-icred)" : "var(--gdb-warn)",
                 }}
               />
@@ -1091,7 +1197,10 @@ export const OwnEditor = React.forwardRef<OwnEditorHandle, OwnEditorProps>(funct
                 <div
                   key={`caret-${index}`}
                   className={index === model.primarySelection ? "ld-caret" : "ld-caret ld-caret-sec"}
-                  style={{ top: TOP_PAD + pos.line * LINE_HEIGHT, left: gutterWidth + pos.col * charWidth }}
+                  style={{
+                    top: TOP_PAD + pos.line * LINE_HEIGHT,
+                    left: gutterWidth + xOfColumn(pos.col, charWidth, hintsByLine.get(pos.line)),
+                  }}
                 />
               );
             })}

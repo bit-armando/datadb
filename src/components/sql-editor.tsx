@@ -19,6 +19,7 @@ import { buildSqlDiagnostics, type SqlLintDiagnostic } from "@/lib/sql-lint";
 import { OwnEditor, type OwnEditorHandle } from "@/components/own-editor/own-editor";
 import { adaptadorDeConsolaProxy, type ConsolaView } from "@/components/own-editor/consola-adapter";
 import { contextualSuggestions } from "@/lib/sql-completion";
+import { extractInsertInlayHints } from "@/lib/sql-inlay-hints";
 import type { QueryHistoryEntry, QueryResult, SavedQuery, Session, TableContext, TableMeta } from "@/lib/types";
 import { wakeBinding } from "@/lib/console-wake";
 import { IjIcon } from "@/components/ij-icon";
@@ -347,6 +348,23 @@ export function SqlEditor({ txMode = "auto" }: { txMode?: "auto" | "manual" }) {
     ({ text, offset }: { text: string; offset: number }) =>
       contextualSuggestions({ text, offset, schema: state.schema, defaultSchema: session?.database }),
     [state.schema, session?.database]
+  );
+
+  const editorDialecto =
+    (console_.session ?? console_.binding)?.type === "mysql"
+      ? "mysql"
+      : (console_.session ?? console_.binding)?.type === "postgres"
+        ? "postgres"
+        : "standard";
+
+  const computeInlayHints = React.useCallback(
+    (text: string) =>
+      extractInsertInlayHints(text, {
+        dialecto: editorDialecto,
+        schema: state.schema,
+        defaultSchema: session?.database,
+      }),
+    [editorDialecto, state.schema, session?.database]
   );
 
   const [riskyStatements, setRiskyStatements] = React.useState<SqlRisk[] | null>(null);
@@ -1187,8 +1205,9 @@ export function SqlEditor({ txMode = "auto" }: { txMode?: "auto" | "manual" }) {
             onChange={(value) => dispatch({ type: "SET_SQL", payload: value })}
             minHeight="0"
             className="h-full min-h-0 text-sm font-jetbrains"
-            dialecto={(console_.session ?? console_.binding)?.type === "mysql" ? "mysql" : (console_.session ?? console_.binding)?.type === "postgres" ? "postgres" : "standard"}
+            dialecto={editorDialecto}
             suggest={suggestContextual}
+            inlayHints={computeInlayHints}
             nombres={nombresDeEsquema}
             currentStatement={getStatementRangeAt}
             diagnostics={diagnosticos}
